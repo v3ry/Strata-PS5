@@ -23,9 +23,12 @@ class Arena {
   std::unordered_map<std::string, vk::UniquePipeline> pipelines;
   static constexpr auto stage = vk::ShaderStageFlagBits::eCompute;
 
+  uint32_t count;
+
 public:
+  uint32_t capacity() const { return count; }
   float *data = nullptr;
-  explicit Arena(uint32_t words) {
+  explicit Arena(uint32_t words) : count(words) {
     using namespace vk;
     if (!words)
       throw std::invalid_argument("Empty arena");

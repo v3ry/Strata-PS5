@@ -1,0 +1,12 @@
+#version 450
+layout(local_size_x=64) in;
+layout(binding=0,std430) buffer Heap { float a[]; };
+layout(push_constant) uniform Args {uint alpha, dt, coeff, dst, n;} p;
+void main(){
+    uint i=gl_GlobalInvocationID.x;
+    if(i>=p.n) return;
+    float x=a[p.alpha+i]+a[p.dt+i];
+    float e=exp(-abs(x));
+    float soft=max(x,0.0)+(e<0.0001?e:log(1.0+e));
+    a[p.dst+i]=soft*a[p.coeff+i];
+}
