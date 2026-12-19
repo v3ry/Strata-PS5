@@ -1,0 +1,34 @@
+#version 450
+layout(local_size_x=1) in;
+layout(binding=0,std430) buffer Heap { uint a[]; };
+layout(push_constant) uniform Params { uint src, act; } p;
+
+// Reproduce rint(double(x)/double(d32)) without shaderFloat64. For a
+// nonzero normal d32, |x|/d32 <= ~127; the shifted mantissa fits 31 bits.
+uint quant(float x, float d) {
+    uint u=floatBitsToUint(abs(x)), v=floatBitsToUint(d);
+    int shift=int(u>>23)-int(v>>23);
+    if (u==0 || d==0 || shift < -1) return 0;
+    uint num=((u&0x7fffffu)|0x800000u)<<max(shift,0);
+    uint den=((v&0x7fffffu)|0x800000u)<<max(-shift,0);
+    uint q=num/den, twice=2*(num%den);
+    if (twice>den || (twice==den && (q&1)==1)) q++;
+    return uint(x<0 ? -int(q) : int(q))&255u;
+}
+void main() {
+    // Two 34-byte blocks share one word. One writer owns both.
+    uint g=gl_WorkGroupID.x, words[17];
+    for (uint j=0;j<17;j++) words[j]=0;
+    for (uint b=0;b<2;b++) {
+        uint base=p.src+64*g+32*b;
+        float m=0;
+        for (uint j=0;j<32;j++) m=max(m,abs(uintBitsToFloat(a[base+j])));
+        precise float d=m/127.0;
+        words[b*8]|=packHalf2x16(vec2(d,0))<<(16*b);
+        for (uint j=0;j<32;j++) {
+            uint i=34*b+2+j;
+            words[i/4]|=quant(uintBitsToFloat(a[base+j]),d)<<(8*(i%4));
+        }
+    }
+    for (uint j=0;j<17;j++) a[p.act+17*g+j]=words[j];
+}
