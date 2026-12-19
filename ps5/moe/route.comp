@@ -1,0 +1,40 @@
+#version 450
+// Stable top-k for finite logits. Softmax over the selected logits equals
+// renormalized softmax over all experts (k/N exceeds Strata's clamp).
+layout(local_size_x=64) in;
+layout(binding=0,std430) buffer Heap {float a[];};
+layout(push_constant) uniform Args {uint logits, ids, weights, experts, k;} p;
+shared float best[64], scores[15];
+shared uint idx[64], chosen[15];
+void main(){
+    uint lane=gl_LocalInvocationID.x, t=gl_WorkGroupID.x;
+    for(uint r=0;r<p.k;r++) {
+        uint id=0xffffffffu;
+        float m=-uintBitsToFloat(0x7f800000u);
+        for(uint e=lane;e<p.experts;e+=64){
+            float v=a[p.logits+t*p.experts+e];
+            bool used=false;
+            for(uint j=0;j<r;j++) used=used || chosen[j]==e;
+            if(!used && v>m){m=v; id=e;}
+        }
+        best[lane]=m; idx[lane]=id;
+        barrier();
+        for(uint s=32;s>0;s>>=1){
+            if(lane<s){
+                uint b=lane+s;
+                if(best[b]>best[lane] || (best[b]==best[lane] && idx[b]<idx[lane])){
+                    best[lane]=best[b]; idx[lane]=idx[b];
+                }
+            }
+            barrier();
+        }
+        if(lane==0){chosen[r]=idx[0]; scores[r]=best[0];}
+        barrier();
+    }
+    if(lane<p.k){
+        float sum=0;
+        for(uint i=0;i<p.k;i++) sum+=exp(scores[i]-scores[0]);
+        a[p.ids+t*p.k+lane]=uintBitsToFloat(chosen[lane]);
+        a[p.weights+t*p.k+lane]=exp(scores[lane]-scores[0])/sum;
+    }
+}

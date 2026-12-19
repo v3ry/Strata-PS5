@@ -1,0 +1,26 @@
+#version 450
+// Row-major FP32 baseline. z selects routed slot, y token, x output row.
+// A final optional slot is the shared expert, stored after the routed bank.
+layout(local_size_x=64) in;
+layout(binding=0,std430) buffer Heap {float a[];};
+layout(push_constant) uniform Args {
+    uint src, bank, dst, ids, inputs, outputs, k, experts, separateInputs;
+} p;
+shared float partial[64];
+void main(){
+    uint lane=gl_LocalInvocationID.x, r=gl_WorkGroupID.x, t=gl_WorkGroupID.y, s=gl_WorkGroupID.z;
+    uint e=p.experts;
+    if(s<p.k) e=floatBitsToUint(a[p.ids+t*p.k+s]);
+    uint slot=t*gl_NumWorkGroups.z+s;
+    uint base=p.src+(p.separateInputs!=0?slot:t)*p.inputs;
+    uint w=p.bank+(e*p.outputs+r)*p.inputs;
+    float v=0;
+    for(uint i=lane;i<p.inputs;i+=64) v=fma(a[base+i],a[w+i],v);
+    partial[lane]=v;
+    barrier();
+    for(uint step=32;step>0;step>>=1){
+        if(lane<step) partial[lane]+=partial[lane+step];
+        barrier();
+    }
+    if(lane==0) a[p.dst+slot*p.outputs+r]=partial[0];
+}

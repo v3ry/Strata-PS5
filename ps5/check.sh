@@ -9,3 +9,13 @@ spirv-val "$b/norm.spv"
 awk '/^double mul_add_plain\(/ || /^void ref_rms_norm\(/ {emit=1} emit {print} /^}/ {emit=0}' ../engine/src/kernels/qsa_parity.cpp > "$b/oracle.hpp"
 ${CXX:-c++} -std=c++17 -O2 -I"$b" ${CPPFLAGS:-} parity.cpp -o "$b/check" -l:libvulkan.so.1
 "$b/check" "$b/norm.spv"
+awk '/^constexpr double RENORM_CLAMP/ {print} /^void reference\(/ {emit=1} emit {print} /^}/ {emit=0}' ../engine/src/kernels/router_top10_parity.cpp > "$b/router_ref.hpp"
+for suite in moe; do
+    for src in "$suite"/*.comp; do
+        out="$b/${src##*/}.spv"
+        glslangValidator -V "$src" -o "$out"
+        spirv-val "$out"
+    done
+    ${CXX:-c++} -std=c++17 -O2 -I"$b" -I../engine/include ${CPPFLAGS:-} "$suite/test.cpp" -o "$b/$suite" -l:libvulkan.so.1
+    "$b/$suite" "$b"
+done
