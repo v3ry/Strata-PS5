@@ -3,6 +3,8 @@ set -eu
 cd "$(dirname "$0")"
 b=$(mktemp -d)
 trap 'rm -rf "$b"' EXIT
+${CXX:-c++} -std=c++17 -O2 -I../engine/include artifact/budget.cpp -o "$b/budget"
+python3 artifact/test.py "$b/budget"
 glslangValidator -V rms_norm.comp -o "$b/norm.spv"
 spirv-val "$b/norm.spv"
 # Compile the original Strata double oracle, without the CUDA harness.
