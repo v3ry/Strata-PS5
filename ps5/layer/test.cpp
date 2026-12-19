@@ -1,4 +1,5 @@
 #include "layer.hpp"
+#include <strata/kernels/f16_bits.hpp>
 #include <cmath>
 #include <cstring>
 #include <numeric>
@@ -9,12 +10,10 @@
 #include "router_ref.hpp"
 using namespace strata::ps5;
 using Vec = std::vector<float>;
-int main(int argc, char **argv) try {
-  if (argc != 2)
-    return 2;
-  constexpr U d = 64, s = 16, hk = 2, hv = 6, n = 17, k = 10, h = 32,
+void exercise(char **argv, bool s2) {
+  constexpr U d = 64, s = 32, hk = 2, hv = 6, n = 17, k = 10, h = 32,
               c = (2 * hk + hv) * s, v = hv * s;
-  Layer l(d, s, hk, hv, n, k, h, false);
+  Layer l(d, s, hk, hv, n, k, h, false, s2);
   Arena a(l.words);
   auto f = a.data;
   auto &g = l.g;
@@ -37,8 +36,39 @@ int main(int argc, char **argv) try {
   for (U i = 0; i < c; i++)
     for (U j = 0; j < 4; j++)
       kernel[j * c + i] = f[g.kernel + 4 * i + j];
+  if (s2) {
+    auto init = [&](U w,U size) {
+      auto codes = reinterpret_cast<unsigned char *>(f+w);
+      for (U j=0;j<size/4;j++) codes[j]=rng();
+      for (U j=0;j<size/64;j++) f[w+size/16+j]=.02f+std::abs(rand(rng))*.25f;
+    };
+    init(l.qkvW,c*d);
+    init(l.zW,v*d);
+    init(l.outW,d*v);
+  }
   auto dot = [&](const Vec &x, U w, U rows) {
     Vec y(rows);
+    if (s2 && (w==l.qkvW || w==l.zW || w==l.outW)) {
+      using namespace strata::kernels;
+      Vec decoded(x.size());
+      for (U j=0;j<x.size();j+=32) {
+        float peak=0;
+        for (U i=j;i<j+32;i++) peak=std::max(peak,std::abs(x[i]));
+        float scale=peak/127.f, stored=f32_from_f16(f16_from_f32(scale));
+        for (U i=j;i<j+32;i++) decoded[i]=scale ? std::rint(double(x[i])/scale)*stored : 0;
+      }
+      auto codes=reinterpret_cast<unsigned char *>(f+w);
+      for (U r=0;r<rows;r++) {
+        double sum=0;
+        for (U i=0;i<x.size();i++) {
+          U j=r*x.size()+i;
+          int weight=((codes[j/4]>>(2*(j%4)))&3)-1;
+          sum+=weight*double(decoded[i])*f[w+rows*x.size()/16+j/64];
+        }
+        y[r]=sum;
+      }
+      return y;
+    }
     for (U r = 0; r < rows; r++)
       y[r] = std::inner_product(x.begin(), x.end(), f + w + r * x.size(), 0.,
                                 std::plus<double>(), std::multiplies<double>());
@@ -131,8 +161,13 @@ int main(int argc, char **argv) try {
   l.run(a, argv[1]);
   if (!std::equal(first.begin() + d, first.end(), f + l.output))
     throw std::runtime_error("state reset mismatch");
-  std::cout << "GDN+MoE block: 12 steps, exact reset replay, max error "
+  std::cout << (s2 ? "S2/Q8 " : "FP32 ") << l.words << " words GDN+MoE block: 12 steps, exact reset replay, max error "
             << worst << "\n";
+}
+int main(int argc, char **argv) try {
+  if (argc != 2) return 2;
+  exercise(argv,false);
+  exercise(argv,true);
 } catch (const std::exception &e) {
   std::cerr << e.what() << "\n";
   return 1;

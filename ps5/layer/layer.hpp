@@ -26,7 +26,10 @@ struct Layer {
       outW, routerW, sharedW, residual, output;
   Gdn g;
   MoE m;
-  Layer(U d, U s, U hk, U hv, U n, U k, U h, bool grouped) {
+  bool s2;
+  U packed = 0;
+  Layer(U d, U s, U hk, U hv, U n, U k, U h, bool grouped, bool useS2=false)
+      : s2(useS2) {
     if (!d || d > 65535 || !s || s > 1024 || !hk || !hv || hv % hk ||
         hv > 1024 || !n || n > 512 || !k || k > 15 || k > n || !h || h > 32767)
       throw std::invalid_argument("invalid layer dimensions");
@@ -38,14 +41,19 @@ struct Layer {
     norm2 = alloc(d);
     pre = alloc(d);
     proj = alloc(d);
-    qkvW = alloc(c * d);
-    zW = alloc(v * d);
+    if (s2 && (d%64 || v%64))
+      throw std::invalid_argument("S2 requires whole groups of 64");
+    // Four packed code words followed (after all rows) by one scale per group.
+    auto matrix = [&](uint64_t size) { return alloc(s2 ? size/64*5 : size); };
+    if (s2) packed = alloc(std::max(d,v)/64*17);
+    qkvW = matrix(c * d);
+    zW = matrix(v * d);
     alphaW = alloc(hv * d);
     betaW = alloc(hv * d);
     alpha = alloc(hv);
     dt = alloc(hv);
     coeff = alloc(hv);
-    outW = alloc(d * v);
+    outW = matrix(d * v);
     routerW = alloc(d * n);
     sharedW = alloc(d);
     residual = alloc(d);
@@ -82,14 +90,25 @@ struct Layer {
     };
     U d = m.width, s = g.dim, v = s * g.hv;
     a.run(dir + "/norm.spv", Norm{d, input, norm1, pre, g.eps}, 1);
-    linear(pre, qkvW, g.x, d, (2 * g.hk + g.hv) * s);
-    linear(pre, zW, g.z, d, v);
+    auto pack = [&](U src, U width) {
+      struct Pack { U src, act; };
+      if (s2) a.run(dir+"/q8.comp.spv", Pack{src,packed},width/64);
+    };
+    auto project = [&](U src, U w, U dst, U width, U rows) {
+      if (!s2) return linear(src,w,dst,width,rows);
+      struct Dot { U act, codes, scales, dst, groups; };
+      a.run(dir+"/s2.comp.spv",Dot{packed,w,w+width/16*rows,dst,width/64},rows);
+    };
+    pack(pre,d);
+    project(pre, qkvW, g.x, d, (2 * g.hk + g.hv) * s);
+    project(pre, zW, g.z, d, v);
     linear(pre, alphaW, alpha, d, g.hv);
     linear(pre, betaW, g.beta, d, g.hv);
     a.run(dir + "/gate.comp.spv", Gate{alpha, dt, coeff, g.gate, g.hv},
           (g.hv + 63) / 64);
     g.run(a, dir);
-    linear(g.dst, outW, proj, v, d);
+    pack(g.dst,v);
+    project(g.dst, outW, proj, v, d);
     a.run(dir + "/add.comp.spv", Add{input, proj, residual, d}, (d + 63) / 64);
     a.run(dir + "/norm.spv", Norm{d, residual, norm2, m.x, g.eps}, 1);
     linear(m.x, routerW, m.route.logits, d, m.route.experts);
