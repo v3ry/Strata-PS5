@@ -1,0 +1,26 @@
+#version 450
+layout(local_size_x=64) in;
+layout(binding=0,std430) buffer Heap { float a[]; };
+layout(push_constant) uniform Params {
+    uint dim, hk, hv, grouped, history, x, kernel, qkv;
+    uint state, gate, beta, raw, z, weight, dst;
+    float eps;
+} p;
+float sigmoid(float x){return 1.0/(1.0+exp(-x));}
+shared float sums[64];
+void main(){
+    uint lane=gl_LocalInvocationID.x, offset=gl_WorkGroupID.x*p.dim;
+    float sum=0;
+    for(uint i=lane;i<p.dim;i+=64){float v=a[p.raw+offset+i]; sum+=v*v;}
+    sums[lane]=sum;
+    barrier();
+    for(uint s=32;s>0;s>>=1){
+        if(lane<s) sums[lane]+=sums[lane+s];
+        barrier();
+    }
+    float scale=inversesqrt(sums[0]/float(p.dim)+p.eps);
+    for(uint i=lane;i<p.dim;i+=64){
+        uint j=offset+i;
+        a[p.dst+j]=a[p.raw+j]*scale*a[p.weight+i]*sigmoid(a[p.z+j]);
+    }
+}

@@ -1,0 +1,28 @@
+#version 450
+layout(local_size_x=64) in;
+layout(binding=0,std430) buffer Heap { float a[]; };
+layout(push_constant) uniform Params {
+    uint dim, hk, hv, grouped, history, x, kernel, qkv;
+    uint state, gate, beta, raw, z, weight, dst;
+    float eps;
+} p;
+float sigmoid(float x){return 1.0/(1.0+exp(-x));}
+// One invocation owns one state column (i,h,j) through the whole update.
+void main(){
+    uint j=gl_GlobalInvocationID.x, h=gl_WorkGroupID.y;
+    if(j>=p.dim) return;
+    uint src=p.grouped==0?h%p.hk:h/(p.hv/p.hk);
+    uint q=p.qkv+src*p.dim, k=q+p.hk*p.dim;
+    uint stride=p.hv*p.dim, col=h*p.dim+j;
+    float decay=exp(a[p.gate+h]), sk=0;
+    for(uint i=0;i<p.dim;i++) sk+=decay*a[p.state+i*stride+col]*a[k+i];
+    float delta=(a[p.qkv+2*p.hk*p.dim+col]-sk)*sigmoid(a[p.beta+h]);
+    float outv=0;
+    for(uint i=0;i<p.dim;i++){
+        uint pos=p.state+i*stride+col;
+        float value=decay*a[pos]+a[k+i]*delta;
+        a[pos]=value;
+        outv+=value*a[q+i];
+    }
+    a[p.raw+col]=outv;
+}

@@ -10,7 +10,8 @@ awk '/^double mul_add_plain\(/ || /^void ref_rms_norm\(/ {emit=1} emit {print} /
 ${CXX:-c++} -std=c++17 -O2 -I"$b" ${CPPFLAGS:-} parity.cpp -o "$b/check" -l:libvulkan.so.1
 "$b/check" "$b/norm.spv"
 awk '/^constexpr double RENORM_CLAMP/ {print} /^void reference\(/ {emit=1} emit {print} /^}/ {emit=0}' ../engine/src/kernels/router_top10_parity.cpp > "$b/router_ref.hpp"
-for suite in moe; do
+awk '/^void ref_step\(/ || /^void ref_conv\(/ {emit=1} emit {print} /^}/ {emit=0}' ../engine/src/kernels/gdn_parity.cpp > "$b/gdn_ref.hpp"
+for suite in moe gdn; do
     for src in "$suite"/*.comp; do
         out="$b/${src##*/}.spv"
         glslangValidator -V "$src" -o "$out"
