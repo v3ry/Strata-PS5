@@ -1,0 +1,25 @@
+#version 450
+// Strata rms_norm_block: one workgroup per row. Offsets in floats.
+layout(local_size_x=64) in;
+layout(set=0,binding=0,std430) buffer Arena { float data[]; };
+layout(push_constant) uniform Args { uint cols, src, weights, dst; float eps; } p;
+shared float sums[64];
+void main() {
+    uint lane=gl_LocalInvocationID.x, row=gl_WorkGroupID.x*p.cols;
+    float acc=0.0;
+    for(uint i=lane;i<p.cols;i+=64) {
+        float x=data[p.src+row+i];
+        acc=fma(x,x,acc);
+    }
+    sums[lane]=acc;
+    barrier();
+    for(uint stride=32;stride>0;stride>>=1) {
+        if(lane<stride) sums[lane]+=sums[lane+stride];
+        barrier();
+    }
+    float scale=inversesqrt(sums[0]/float(p.cols)+p.eps);
+    for(uint i=lane;i<p.cols;i+=64) {
+        float w=p.weights==0xffffffffu ? 1.0 : data[p.weights+i];
+        data[p.dst+row+i]=data[p.src+row+i]*scale*w;
+    }
+}
