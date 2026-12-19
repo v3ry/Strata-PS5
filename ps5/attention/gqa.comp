@@ -1,0 +1,34 @@
+#version 450
+layout(local_size_x=64) in;
+layout(binding=0,std430) buffer Heap { float a[]; };
+layout(push_constant) uniform Params {
+    uint dim, nq, nk, rot, pos, src, q, keys, values, dst;
+    float theta;
+} p;
+shared float dotSum[64];
+// Online softmax: constant scratch per head. The host limits dim to 256.
+void main() {
+    uint h=gl_WorkGroupID.x, lane=gl_LocalInvocationID.x;
+    uint kv=h/(p.nq/p.nk), base=h*p.dim;
+    float total=0, peak=0;
+    vec4 acc=vec4(0);
+    for (uint t=0;t<=p.pos;t++) {
+        uint off=(t*p.nk+kv)*p.dim;
+        float dotValue=0;
+        for (uint j=lane;j<p.dim;j+=64) dotValue+=a[p.q+base+j]*a[p.keys+off+j];
+        dotSum[lane]=dotValue;
+        for (uint n=32;n>0;n/=2) {
+            barrier();
+            if (lane<n) dotSum[lane]+=dotSum[lane+n];
+        }
+        barrier();
+        float score=dotSum[0]*inversesqrt(float(p.dim));
+        barrier();
+        float nextPeak=t==0 ? score : max(peak,score);
+        float shrink=t==0 ? 0.0 : exp(peak-nextPeak), w=exp(score-nextPeak);
+        total=total*shrink+w;
+        peak=nextPeak;
+        for (uint j=lane;j<p.dim;j+=64) acc[j/64]=acc[j/64]*shrink+w*a[p.values+off+j];
+    }
+    for (uint j=lane;j<p.dim;j+=64) a[p.dst+base+j]=acc[j/64]/total;
+}

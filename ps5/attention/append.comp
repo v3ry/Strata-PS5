@@ -1,0 +1,23 @@
+#version 450
+layout(local_size_x=64) in;
+layout(binding=0,std430) buffer Heap { float a[]; };
+layout(push_constant) uniform Params {
+    uint dim, nq, nk, rot, pos, src, q, keys, values, dst;
+    float theta;
+} p;
+// Input: contiguous Q, K, V. Store rotated Q separately; append K/V by token.
+void main() {
+    uint h=gl_WorkGroupID.x, d=p.dim, stride=p.nk*d;
+    uint x=p.src+h*d;
+    uint y=h<p.nq ? p.q+h*d : p.keys+p.pos*stride+(h-p.nq)*d;
+    for (uint j=gl_LocalInvocationID.x;j<d;j+=64) {
+        if (j<p.rot/2) {
+            uint k=j+p.rot/2;
+            float ang=float(p.pos)*pow(p.theta,-2.0*float(j)/float(p.rot));
+            float c=cos(ang), s=sin(ang);
+            a[y+j]=a[x+j]*c-a[x+k]*s;
+            a[y+k]=a[x+j]*s+a[x+k]*c;
+        } else if (j>=p.rot) a[y+j]=a[x+j];
+        if (h>=p.nq) a[p.values+p.pos*stride+(h-p.nq)*d+j]=a[x+stride+j];
+    }
+}
