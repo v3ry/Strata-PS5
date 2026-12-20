@@ -1,3 +1,4 @@
+#include "fast.hpp"
 // CPU decoder for the PS5 test profile ps5_smol2_f32_v1 (SmolLM2-135M, FP32).
 // Portable C++17: no Vulkan, no zstd, no Strata runtime. It reads the raw FP32
 // weight section (section 1 of the container) and mirrors ps5/dense/main.cpp.
@@ -25,26 +26,27 @@ constexpr size_t WORDS = EMBED + D + NL * STRIDE;
 constexpr uint32_t SECTION_WEIGHTS = 1;
 
 struct Layer {
-  const float *in_norm, *qkv, *o, *post_norm, *gate, *up, *down;
+  std::vector<float> in_norm, post_norm;
+  fast::Matrix qkv, o, gate, up, down;
 };
 
 // Weight layout written by ps5/dense/pack.py (per layer, row-major [out][in]):
 // input_norm, [q;k;v], o, post_norm, gate, up, down.
 Layer layer_at(const float *p) {
   Layer l{};
-  l.in_norm = p;
+  l.in_norm.assign(p, p+D);
   p += D;
-  l.qkv = p;
+  l.qkv.pack(p, D*QKV);
   p += QKV * D;
-  l.o = p;
+  l.o.pack(p, D*D);
   p += D * D;
-  l.post_norm = p;
+  l.post_norm.assign(p, p+D);
   p += D;
-  l.gate = p;
+  l.gate.pack(p, D*H);
   p += H * D;
-  l.up = p;
+  l.up.pack(p, D*H);
   p += H * D;
-  l.down = p;
+  l.down.pack(p, D*H);
   return l;
 }
 
@@ -85,16 +87,6 @@ std::vector<float> load_weights(const char *path) {
   throw std::runtime_error("weight section not found");
 }
 
-void matvec(const float *W, const float *x, float *y, size_t rows, size_t cols) {
-  for (size_t r = 0; r < rows; r++) {
-    const float *row = W + r * cols;
-    float acc = 0.f;
-    for (size_t c = 0; c < cols; c++)
-      acc += row[c] * x[c];
-    y[r] = acc;
-  }
-}
-
 void rmsnorm(const float *x, const float *w, float *y) {
   float ss = 0.f;
   for (size_t i = 0; i < D; i++)
@@ -133,9 +125,10 @@ void rope(float *v, size_t heads, size_t pos, const RopeTable &t) {
 class Model {
 public:
   explicit Model(const float *w)
-      : embed_(w), final_norm_(w + EMBED), x_(D), y_(D), qkv_(QKV), z_(D),
+      : final_norm_(w + EMBED, w + EMBED + D), x_(D), y_(D), qkv_(QKV), z_(D),
         t_(D), g_(H), u_(H), act_(H), logits_(V), scores_(CTX),
         kc_(NL * CTX * NKV * HD), vc_(NL * CTX * NKV * HD) {
+    embed_.pack(w, EMBED);
     const float *p = w + EMBED + D;
     for (size_t l = 0; l < NL; l++, p += STRIDE)
       layers_.push_back(layer_at(p));
@@ -143,22 +136,23 @@ public:
 
   // Processes token `id` at absolute position `pos`, updating the KV cache.
   void step(uint32_t id, size_t pos) {
-    std::memcpy(x_.data(), embed_ + size_t(id) * D, D * sizeof(float));
+    for (size_t i=0;i<D;++i) x_[i]=embed_.get(size_t(id)*D+i);
     for (size_t l = 0; l < NL; l++) {
       const Layer &L = layers_[l];
-      rmsnorm(x_.data(), L.in_norm, y_.data());
+      rmsnorm(x_.data(), L.in_norm.data(), y_.data());
       matvec(L.qkv, y_.data(), qkv_.data(), QKV, D);
       float *q = qkv_.data(), *k = q + D, *v = k + NKV * HD;
       rope(q, NH, pos, rope_);
       rope(k, NKV, pos, rope_);
-      float *kslot = slot(kc_, l, pos), *vslot = slot(vc_, l, pos);
-      std::memcpy(kslot, k, NKV * HD * sizeof(float));
-      std::memcpy(vslot, v, NKV * HD * sizeof(float));
+      for (size_t h=0;h<NKV;++h) {
+        std::memcpy(slot(kc_,l,pos,h), k+h*HD, HD*sizeof(float));
+        std::memcpy(slot(vc_,l,pos,h), v+h*HD, HD*sizeof(float));
+      }
       attend(l, pos, q);
       matvec(L.o, z_.data(), t_.data(), D, D);
       for (size_t i = 0; i < D; i++)
         x_[i] += t_[i];
-      rmsnorm(x_.data(), L.post_norm, y_.data());
+      rmsnorm(x_.data(), L.post_norm.data(), y_.data());
       matvec(L.gate, y_.data(), g_.data(), H, D);
       matvec(L.up, y_.data(), u_.data(), H, D);
       for (size_t i = 0; i < H; i++)
@@ -171,14 +165,14 @@ public:
 
   // Full-vocabulary logits for the most recent position (tied embeddings).
   const std::vector<float> &logits() {
-    rmsnorm(x_.data(), final_norm_, y_.data());
+    rmsnorm(x_.data(), final_norm_.data(), y_.data());
     matvec(embed_, y_.data(), logits_.data(), V, D);
     return logits_;
   }
 
 private:
-  float *slot(std::vector<float> &cache, size_t l, size_t pos) {
-    return cache.data() + (l * CTX + pos) * NKV * HD;
+  float *slot(std::vector<float> &cache, size_t l, size_t pos, size_t head) {
+    return cache.data() + ((l*NKV+head)*CTX+pos)*HD;
   }
 
   // Causal grouped-query attention; query head h reads KV head h / (NH / NKV).
@@ -190,7 +184,7 @@ private:
       const float *qh = q + h * HD;
       float maxs = -INFINITY;
       for (size_t t = 0; t <= pos; t++) {
-        const float *kt = slot(kc_, l, t) + kvh * HD;
+        const float *kt = slot(kc_, l, t, kvh);
         float dot = 0.f;
         for (size_t d = 0; d < HD; d++)
           dot += qh[d] * kt[d];
@@ -207,7 +201,7 @@ private:
       for (size_t d = 0; d < HD; d++)
         out[d] = 0.f;
       for (size_t t = 0; t <= pos; t++) {
-        const float *vt = slot(vc_, l, t) + kvh * HD;
+        const float *vt = slot(vc_, l, t, kvh);
         const float p = scores_[t] / denom;
         for (size_t d = 0; d < HD; d++)
           out[d] += p * vt[d];
@@ -215,7 +209,9 @@ private:
     }
   }
 
-  const float *embed_, *final_norm_;
+  fast::Pool matvec;
+  fast::Matrix embed_;
+  std::vector<float> final_norm_;
   std::vector<Layer> layers_;
   RopeTable rope_;
   std::vector<float> x_, y_, qkv_, z_, t_, g_, u_, act_, logits_, scores_;
@@ -242,14 +238,15 @@ namespace {
 class StrataEngine {
 public:
   explicit StrataEngine(const char *weights_path)
-      : weights_(load_weights(weights_path)), model_(weights_.data()) {}
+      : model_(load_weights(weights_path).data()) {}
 
   static constexpr size_t context() { return CTX; }
   static constexpr size_t vocab() { return V; }
 
   // Returns the number of tokens emitted. Throws on invalid input.
   template <class F>
-  size_t generate(std::vector<uint32_t> ids, size_t count, F &&on_token) {
+  size_t generate(const std::vector<uint32_t> &ids, size_t count, F &&on_token) {
+    uint32_t next=0;
     if (ids.empty())
       throw std::invalid_argument("empty prompt");
     size_t remaining = count;
@@ -261,7 +258,7 @@ public:
 
     size_t emitted = 0;
     for (size_t pos = 0;; pos++) {
-      model_.step(ids[pos], pos);
+      model_.step(pos < ids.size() ? ids[pos] : next, pos);
       if (pos + 1 < ids.size())
         continue;
       const std::vector<float> &logits = model_.logits();
@@ -273,13 +270,12 @@ public:
       const bool go = on_token(id, logits[id]);
       if (!go || !id || !--remaining)
         break;
-      ids.push_back(uint32_t(id));
+      next=uint32_t(id);
     }
     return emitted;
   }
 
 private:
-  std::vector<float> weights_;
   Model model_;
 };
 

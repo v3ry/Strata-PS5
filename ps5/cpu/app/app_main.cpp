@@ -338,8 +338,7 @@ int main() {
       }
     }
 
-    g.fill(0, 0, SCR_W, SCR_H, BG);
-    g.text(32, 20, "STRATA  -  PS5 homebrew (CPU, SmolLM2-135M)", ACC, 0.9f);
+
     std::string status, text;
     size_t toks;
     double secs;
@@ -353,6 +352,20 @@ int main() {
     const bool busy = sh.busy.load();
     const bool valid = vocab_ok && !presets.empty();
     const bool error = sh.fail || !valid;
+    static std::string prevText, prevStatus;
+    static size_t prevSel = size_t(-1), prevLimit = 0, prevCount = 0;
+    static unsigned prevState = 0;
+    static uint32_t lastDraw = 0;
+    const unsigned state = unsigned(busy) | unsigned(error)*2 | unsigned(sh.ready.load())*4;
+    const uint32_t tick = SDL_GetTicks();
+    if (prevSel == sel && prevLimit == ntok && prevCount == toks && prevState == state &&
+        prevText == text && prevStatus == status && tick-lastDraw < 1000) {
+      SDL_Delay(10);
+      continue;
+    }
+    prevSel=sel; prevLimit=ntok; prevCount=toks; prevState=state;
+    prevText=text; prevStatus=status; lastDraw=tick;
+    g.fill(0, 0, SCR_W, SCR_H, BG);
     const uint32_t panel = 0xff161c26, line = 0xff303949;
     for (int i = 0; i < 3; ++i) g.fill(48 + 4*(2-i), 40 + i*9, 29, 5, ACC);
     g.text(100, 31, "STRATA", FG, 1.05f);
@@ -366,7 +379,9 @@ int main() {
     g.text(1110, 41, error ? "ERREUR" : busy ? "ACTIF" : sh.ready ? "PRET" : "CHARGEMENT", FG, .56f);
     g.fill(48, 91, 1184, 1, line);
     g.text(48, 115, "SmolLM2", FG, 1.45f);
-    g.text(48, 173, "135M  /  FP32  /  base.strata", DIM, .63f);
+    char mode[64];
+    std::snprintf(mode, sizeof mode, "v0.2 / 135M / %s / %dT", STRATA_BITS==32?"FP32":STRATA_BITS==8?"Q8":"Q4", STRATA_THREADS);
+    g.text(48, 173, mode, DIM, .63f);
     char rate[48], count[48];
     std::snprintf(rate, sizeof rate, "%.2f tok/s", secs > 0 ? toks / secs : 0.);
     std::snprintf(count, sizeof count, "%zu / %zu", toks, toks || busy ? cap : ntok);
