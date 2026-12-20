@@ -26,6 +26,9 @@ for suite in attention s2 iq2 moe gdn layer; do
     ${CXX:-c++} -std=c++17 -O2 -I"$b" -I../engine/include ${CPPFLAGS:-} "$suite/test.cpp" -o "$b/$suite" -l:libvulkan.so.1
     "$b/$suite" "$b"
 done
+# Portable CPU decoder for PS5 (no Vulkan, no zstd): warnings are errors.
+${CXX:-c++} -std=c++17 -O2 -Wall -Wextra -Werror cpu/decode.cpp -o "$b/cpu_decode"
+python3 cpu/test.py "$b/cpu_decode"
 sh dense/build.sh "$b/dense"
 sh e8p/check.sh --build-only
 sh compact/check.sh --build-only
