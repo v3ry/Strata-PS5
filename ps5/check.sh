@@ -5,6 +5,8 @@ b=$(mktemp -d)
 trap 'rm -rf "$b"' EXIT
 ${CXX:-c++} -std=c++17 -O2 -I../engine/include artifact/budget.cpp -o "$b/budget"
 python3 artifact/test.py "$b/budget"
+${CXX:-c++} -std=c++17 -O2 ${CPPFLAGS:-} -I../engine/include artifact/test.cpp ../engine/src/artifact/strata_reader.cpp -l:libzstd.so.1 -o "$b/experts"
+"$b/experts" "$b/test.strata"
 glslangValidator -V rms_norm.comp -o "$b/norm.spv"
 spirv-val "$b/norm.spv"
 # Compile the original Strata double oracle, without the CUDA harness.

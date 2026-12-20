@@ -5,12 +5,16 @@ name: Strata PS5 Vulkan parity
     paths:
       - 'ps5/**'
       - 'engine/include/**'
+      - 'engine/src/artifact/strata_reader.cpp'
+      - 'engine/tests/data/clean_p2/format-vectors/iq2_s.*'
       - 'engine/src/kernels/*_parity.cpp'
       - '.github/workflows/ps5-vulkan.yml'
   pull_request:
     paths:
       - 'ps5/**'
       - 'engine/include/**'
+      - 'engine/src/artifact/strata_reader.cpp'
+      - 'engine/tests/data/clean_p2/format-vectors/iq2_s.*'
       - 'engine/src/kernels/*_parity.cpp'
       - '.github/workflows/ps5-vulkan.yml'
 permissions:
@@ -26,7 +30,7 @@ jobs:
       - name: Install software Vulkan and shader tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y g++ python3 libvulkan-dev mesa-vulkan-drivers glslang-tools spirv-tools vulkan-validationlayers
+          sudo apt-get install -y g++ python3 libzstd-dev libvulkan-dev mesa-vulkan-drivers glslang-tools spirv-tools vulkan-validationlayers
       - name: Compare Vulkan kernels with CPU references
         env:
           VK_INSTANCE_LAYERS: VK_LAYER_KHRONOS_validation

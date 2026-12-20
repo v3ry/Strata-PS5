@@ -11,7 +11,7 @@ The RMSNorm test builds the double reference directly from `engine/src/kernels/q
 ## Reproduce the full suite
 
 ```sh
-sudo apt-get install g++ python3 libvulkan-dev mesa-vulkan-drivers glslang-tools spirv-tools vulkan-validationlayers
+sudo apt-get install g++ python3 libzstd-dev libvulkan-dev mesa-vulkan-drivers glslang-tools spirv-tools vulkan-validationlayers
 VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation sh ps5/check.sh
 ```
 
@@ -26,6 +26,10 @@ The script builds temporary executables, compiles GLSL to SPIR-V, validates each
 | `layer` | Recurrent GDN + MoE decode block with FP32 or S2/Q8 projections, residuals and exact reset replay | Small deterministic weights, not a checkpoint |
 
 The shared Vulkan arena uses host-coherent memory and synchronous dispatches with cached pipelines. This is a correctness harness; its timings do not predict console throughput. A full model needs a weight loader, supported tensor encodings, a multi-layer scheduler with memory partitioning, tokenizer and output sampling. Console builds and on-device parity are still outstanding.
+
+## Expert staging
+
+`artifact/experts.hpp` uses the upstream Zstd manifest and directory reader on trusted files. It validates body ranges against section 4 and reads a physical directory index into a caller-sized slot without loading the entire weight section. The 4/16 KiB tests use synthetic containers. Routing by logical expert ID, codec selection and binding these bodies to the compute pipeline are not implemented yet.
 
 ## Native artifact preflight
 
