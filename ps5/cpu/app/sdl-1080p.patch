@@ -1,0 +1,18 @@
+--- a/src/video/ps5/SDL_ps5video.c
++++ b/src/video/ps5/SDL_ps5video.c
+@@ -207,9 +207,10 @@
+     if (device_data->handle < 0) {
+         return SDL_SetError("sceVideoOutOpen: %s", strerror(errno));
+     }
+-    device_data->memsize = 0x4000000;
+-    if (sceKernelAllocateMainDirectMemory(device_data->memsize, 0x20000, 3,
+-                                          &device_data->paddr)) {
+-        return SDL_SetError("sceKernelAllocateMainDirectMemory: %s",
+-                            strerror(errno));
++    device_data->memsize = 2 * ((PS5_Tilemap_BufferSize(mode.w, mode.h) + 0x1ffff) & ~0x1ffff);
++    int rc;
++    if ((rc = sceKernelAllocateMainDirectMemory(device_data->memsize, 0x20000, 3,
++                                          &device_data->paddr))) {
++        return SDL_SetError("direct memory %u bytes: rc=0x%x",
++                            (unsigned)device_data->memsize, (unsigned)rc);
+     }

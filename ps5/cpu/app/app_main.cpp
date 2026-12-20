@@ -25,10 +25,14 @@
 
 namespace {
 
+#ifdef STRATA_PREVIEW
+constexpr const char *DIR = "./";
+#else
 constexpr const char *DIR = "/data/strata/";
+#endif
 constexpr int SCR_W = 1280, SCR_H = 720;
-constexpr uint32_t BG = 0xff12161c, FG = 0xffe6e6e6, DIM = 0xff8a93a0,
-                   ACC = 0xff5cc8ff, GOOD = 0xff7ee787, BAD = 0xffff7b72;
+constexpr uint32_t BG = 0xff0d1016, FG = 0xffe6e6e6, DIM = 0xffa4aec0,
+                   ACC = 0xff80e2cb, GOOD = 0xff7ee787, BAD = 0xffff7b72;
 
 FILE *g_log = nullptr;
 void logf(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
@@ -43,66 +47,7 @@ void logf(const char *fmt, ...) {
   std::fflush(g_log);
 }
 
-// ---- vocabulary -----------------------------------------------------------
-struct Vocab {
-  std::vector<uint32_t> offs;
-  std::string body;
-  bool load(const std::string &path) {
-    FILE *f = std::fopen(path.c_str(), "rb");
-    if (!f)
-      return false;
-    char magic[4];
-    uint32_t n = 0;
-    bool ok = std::fread(magic, 1, 4, f) == 4 && !std::memcmp(magic, "VOC1", 4) &&
-              std::fread(&n, 4, 1, f) == 1 && n > 0 && n <= V;
-    if (ok) {
-      offs.resize(size_t(n) + 1);
-      ok = std::fread(offs.data(), 4, n + 1, f) == size_t(n) + 1 && offs[n] < (64u << 20);
-    }
-    if (ok) {
-      body.resize(offs[n]);
-      ok = std::fread(&body[0], 1, body.size(), f) == body.size();
-    }
-    std::fclose(f);
-    return ok;
-  }
-  std::string piece(size_t id) const {
-    if (id + 1 >= offs.size() || offs[id] > offs[id + 1])
-      return "";
-    return body.substr(offs[id], offs[id + 1] - offs[id]);
-  }
-};
-
-struct Preset {
-  std::string label;
-  std::vector<uint32_t> ids;
-};
-
-std::vector<Preset> load_presets(const std::string &path) {
-  std::vector<Preset> out;
-  FILE *f = std::fopen(path.c_str(), "r");
-  if (!f)
-    return out;
-  char line[1024];
-  while (std::fgets(line, sizeof line, f)) {
-    char *tab = std::strchr(line, '\t');
-    if (!tab)
-      continue;
-    *tab = 0;
-    Preset p;
-    p.label = line;
-    for (char *s = tab + 1, *e; *s; s = e) {
-      unsigned long v = std::strtoul(s, &e, 10);
-      if (e == s)
-        break;
-      p.ids.push_back(uint32_t(v));
-    }
-    if (!p.ids.empty())
-      out.push_back(std::move(p));
-  }
-  std::fclose(f);
-  return out;
-}
+#include "assets.hpp"
 
 // ---- text rendering (embedded atlas, software) ----------------------------
 struct Gfx {
@@ -196,20 +141,20 @@ struct Shared {
   std::string text;     // generated text so far
   size_t tokens = 0;
   double secs = 0;
-  std::string status = "loading model...";
+  std::string status = "Chargement...";
   std::atomic<bool> ready{false}, busy{false}, stop{false}, fail{false};
 };
 
 }  // namespace
 
 int main() {
-  g_log = std::fopen("/data/strata/app.log", "w");
+  g_log = std::fopen((std::string(DIR) + "ui01.log").c_str(), "w");
   logf("strata app start");
   if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_JOYSTICK | SDL_INIT_GAMECONTROLLER) != 0) {
     logf("SDL_Init failed: %s", SDL_GetError());
     return 1;
   }
-  SDL_Window *win = SDL_CreateWindow("Strata", 0, 0, SCR_W, SCR_H, SDL_WINDOW_FULLSCREEN);
+  SDL_Window *win = SDL_CreateWindow("Strata", 0, 0, SCR_W, SCR_H, SDL_WINDOW_BORDERLESS);
   SDL_Renderer *ren = win ? SDL_CreateRenderer(win, -1, SDL_RENDERER_SOFTWARE) : nullptr;
   if (!ren) {
     logf("window/renderer failed: %s", SDL_GetError());
@@ -238,7 +183,7 @@ int main() {
       engine = std::make_unique<StrataEngine>((std::string(DIR) + "base.strata").c_str());
       const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
       std::lock_guard<std::mutex> lk(sh.m);
-      sh.status = "model loaded in " + std::to_string(s).substr(0, 4) + "s - ready";
+      sh.status = "Pret en " + std::to_string(s).substr(0, 4) + " s";
       logf("model loaded %.2fs", s);
       sh.ready = true;
     } catch (const std::exception &e) {
@@ -255,10 +200,10 @@ int main() {
       worker.join();
     {
       std::lock_guard<std::mutex> lk(sh.m);
-      sh.text = to_ascii(p.label);
+      sh.text.clear();
       sh.tokens = 0;
       sh.secs = 0;
-      sh.status = "generating...";
+      sh.status = "Generation...";
     }
     sh.stop = false;
     sh.busy = true;
@@ -275,7 +220,8 @@ int main() {
           return !sh.stop.load();
         });
         std::lock_guard<std::mutex> lk(sh.m);
-        sh.status = sh.stop ? "stopped" : "done";
+        sh.status = sh.stop ? "Interrompu" : "Termine";
+        logf("%zu tokens in %.3fs: %s", sh.tokens, sh.secs, sh.text.c_str());
       } catch (const std::exception &e) {
         std::lock_guard<std::mutex> lk(sh.m);
         sh.status = std::string("error: ") + e.what();
@@ -290,6 +236,10 @@ int main() {
       SDL_GameControllerOpen(i);
 
   size_t sel = 0, ntok = 48;
+  size_t active = 0, cap = ntok;
+#ifdef STRATA_PREVIEW
+  bool started = false;
+#endif
   bool quit = false;
   while (!quit) {
     SDL_Event e;
@@ -306,7 +256,7 @@ int main() {
           sel--;
         break;
       case SDL_CONTROLLER_BUTTON_DPAD_DOWN:
-        if (sel + 1 < presets.size() && !sh.busy)
+        if (sel + 1 < std::min<size_t>(6, presets.size()) && !sh.busy)
           sel++;
         break;
       case SDL_CONTROLLER_BUTTON_LEFTSHOULDER:
@@ -316,17 +266,22 @@ int main() {
         ntok = std::min<size_t>(ntok + 8, 192);
         break;
       case SDL_CONTROLLER_BUTTON_A: // Cross
-        if (sh.ready && !sh.busy && vocab_ok && sel < presets.size())
-          start_gen(presets[sel], ntok);
+        if (sh.ready && !sh.busy && vocab_ok && sel < presets.size()) {
+          active = sel;
+          cap = ntok;
+          start_gen(presets[active], cap);
+        }
         break;
       case SDL_CONTROLLER_BUTTON_X: // Square
         sh.stop = true;
         break;
       case SDL_CONTROLLER_BUTTON_B: // Circle
-        if (!sh.busy) {
+        if (sh.ready && !sh.busy) {
           std::lock_guard<std::mutex> lk(sh.m);
           sh.text.clear();
           sh.tokens = 0;
+          sh.secs = 0;
+          sh.status = "Pret";
         }
         break;
       case SDL_CONTROLLER_BUTTON_START:
@@ -347,29 +302,70 @@ int main() {
       toks = sh.tokens;
       secs = sh.secs;
     }
-    uint32_t sc = sh.fail ? BAD : (sh.ready ? GOOD : DIM);
-    g.text(32, 70, status, sc, 0.65f);
-    if (!vocab_ok)
-      g.text(32, 100, "vocab.bin missing in /data/strata/", BAD, 0.65f);
-
-    g.text(32, 140, "Prompts", DIM, 0.65f);
-    for (size_t i = 0; i < presets.size(); i++) {
-      const bool on = i == sel;
-      g.text(32, 172 + int(i) * 30, (on ? "> " : "  ") + presets[i].label, on ? FG : DIM, 0.7f);
+    const bool busy = sh.busy.load();
+    const bool valid = vocab_ok && !presets.empty();
+    const bool error = sh.fail || !valid;
+    const uint32_t panel = 0xff161c26, line = 0xff303949;
+    for (int i = 0; i < 3; ++i) g.fill(48 + 4*(2-i), 40 + i*9, 29, 5, ACC);
+    g.text(100, 31, "STRATA", FG, 1.05f);
+    g.text(250, 40, " /  Studio local", DIM, .64f);
+#ifdef STRATA_PREVIEW
+    g.text(840, 41, "APERCU LINUX  /  CPU", DIM, .57f);
+#else
+    g.text(840, 41, "PLAYSTATION 5  /  CPU", DIM, .57f);
+#endif
+    g.fill(1090, 48, 9, 9, error ? BAD : sh.ready ? GOOD : DIM);
+    g.text(1110, 41, error ? "ERREUR" : busy ? "ACTIF" : sh.ready ? "PRET" : "CHARGEMENT", FG, .56f);
+    g.fill(48, 91, 1184, 1, line);
+    g.text(48, 115, "SmolLM2", FG, 1.45f);
+    g.text(48, 173, "135M  /  FP32  /  base.strata", DIM, .63f);
+    char rate[48], count[48];
+    std::snprintf(rate, sizeof rate, "%.2f tok/s", secs > 0 ? toks / secs : 0.);
+    std::snprintf(count, sizeof count, "%zu / %zu", toks, toks || busy ? cap : ntok);
+    g.text(612, 125, "DEBIT MOYEN", DIM, .56f);
+    g.text(612, 155, toks ? rate : "-- tok/s", ACC, .83f);
+    g.text(850, 125, "TOKENS", DIM, .56f);
+    g.text(850, 155, count, FG, .83f);
+    g.text(1042, 125, "ETAT", DIM, .56f);
+    g.text(1042, 155, error ? "Erreur" : status.substr(0, 15), error ? BAD : FG, .7f);
+    g.fill(48, 223, 409, 385, panel);
+    g.text(70, 241, "AMORCES", DIM, .60f);
+    for (size_t i = 0; i < std::min<size_t>(6, presets.size()); ++i) {
+      int y = 283 + int(i)*51;
+      if (i == sel) {
+        g.fill(59, y-5, 387, 44, 0xff203b3d);
+        g.fill(59, y-5, 4, 44, ACC);
+      }
+      g.text(75, y+5, presets[i].label.substr(0,36), i == sel ? ACC : FG, .6f);
     }
-    char info[128];
-    std::snprintf(info, sizeof info, "tokens: %zu/%zu   speed: %.2f tok/s", toks, ntok,
-                  secs > 0 ? double(toks) / secs : 0.0);
-    g.text(32, 380, info, ACC, 0.65f);
-
-    g.fill(32, 420, SCR_W - 64, 2, DIM);
-    const auto lines = wrap(text, (SCR_W - 64) / int(FONT_CW * 0.7f));
-    const int maxl = 8;
-    const size_t from = lines.size() > size_t(maxl) ? lines.size() - maxl : 0;
-    for (size_t i = from; i < lines.size(); i++)
-      g.text(32, 436 + int(i - from) * 30, lines[i], FG, 0.7f);
-
-    g.text(32, SCR_H - 36, "Up/Down prompt   X generate   Square stop   L1/R1 tokens   O clear   Options quit", DIM, 0.55f);
+    g.fill(473, 223, 759, 385, panel);
+    g.text(501, 241, "GENERATION", ACC, .60f);
+    g.text(501, 282, !valid ? "Verifier vocab.bin et presets.txt" : sh.fail ? status.substr(0,48) :
+           toks ? "Suite du texte" : presets[busy ? active : sel].label.substr(0,48), error ? BAD : FG, .83f);
+    g.fill(501, 332, 701, 1, line);
+    if (!error && !busy && !toks)
+      g.text(501, 365, sh.ready ? "Appuie sur X pour continuer le texte." : status, DIM, .72f);
+    const auto lines = wrap(toks ? to_ascii(presets[active].label) + text : text, 53);
+    const size_t from = lines.size() > 7 ? lines.size()-7 : 0;
+    for (size_t i = from; i < lines.size(); ++i)
+      g.text(501, 351 + int(i-from)*32, lines[i], FG, .76f);
+    g.fill(473, 605, 759, 3, line);
+    if (toks) g.fill(473, 605, int(759*toks/cap), 3, ACC);
+    g.text(48, 649, "[X] Generer", ACC, .65f);
+    g.text(216, 649, "Haut/Bas  Choisir     Carre  Stop     L1/R1  Limite: " + std::to_string(ntok) +
+           "     O  Effacer     Options  Quitter", DIM, .62f);
+#ifdef STRATA_PREVIEW
+    if (error || (started && !busy && toks)) {
+      SDL_Surface *frame = SDL_CreateRGBSurfaceWithFormat(0, SCR_W, SCR_H, 32, SDL_PIXELFORMAT_ARGB8888);
+      if (!frame || SDL_RenderReadPixels(ren, nullptr, frame->format->format, frame->pixels, frame->pitch) ||
+          SDL_SaveBMP(frame, "preview.bmp")) quit = true;
+      SDL_FreeSurface(frame);
+      quit = true;
+    } else if (sh.ready && !started) {
+      started = true;
+      start_gen(presets[0], ntok);
+    }
+#endif
     SDL_RenderPresent(ren);
     SDL_Delay(33);
   }

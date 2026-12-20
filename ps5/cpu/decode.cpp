@@ -238,6 +238,7 @@ private:
 // Reusable engine: weights are loaded once, then any number of prompts can be
 // generated (the KV cache is rewritten from position 0 on every call).
 // `on_token(id, logit)` is called per emitted token; returning false stops.
+namespace {
 class StrataEngine {
 public:
   explicit StrataEngine(const char *weights_path)
@@ -281,6 +282,8 @@ private:
   std::vector<float> weights_;
   Model model_;
 };
+
+} // namespace
 
 int strata_generate(const char *weights_path, size_t count,
                     std::vector<uint32_t> ids, FILE *out) try {
