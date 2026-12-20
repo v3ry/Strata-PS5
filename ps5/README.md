@@ -53,7 +53,13 @@ The shared Vulkan arena uses host-coherent memory and synchronous dispatches wit
 
 ## Expert staging
 
-`artifact/experts.hpp` uses the upstream Zstd manifest and directory reader on trusted files. It validates body ranges against section 4 and reads a physical directory index into a caller-sized slot without loading the entire weight section. The 4/16 KiB tests use synthetic containers. The E8P probe binds a fixed physical entry; general routing by logical expert ID and codec selection are not implemented yet.
+`artifact/experts.hpp` uses the upstream Zstd manifest and directory reader on trusted files. It validates body ranges against section 4 and reads a physical directory index into a caller-sized slot without loading the entire weight section. The 4/16 KiB tests use synthetic containers. The E8P probe binds a fixed physical entry. For logical routing use the Compact test below.
+
+## Qwen4 Compact routed MLP
+
+Run `sh ps5/compact/check.sh` with NumPy, requests and zstandard installed on a sparse-file capable filesystem. The offline suite only builds the probe and validates its shaders. The opt-in network test reads pinned ranges from the official Compact checkpoint and uses upstream Q4File for the manifest, directory and weight reads. No checkpoint is bundled.
+
+`CompactMoE::step` takes one 2048-float MLP input, routes BF16 logits to eight of 256 experts, stages one expert at a time in a reusable 2 MiB slot, and combines their outputs with a sigmoid-gated S8_K shared expert. Its returned pointer is valid until the next step or destruction. The test compares IDs, normalized weights, nine vectors and the final sum with NumPy using the upstream Python decoder. Independent seeded inputs at layers 0 and 20 exercise S1.5, S2_E8P, S3_K/S4_K and S4_K. This is not a full decoder: no residual, attention, recurrence or PLE is applied by this MLP test.
 
 ## Native artifact preflight
 

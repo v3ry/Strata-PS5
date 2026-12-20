@@ -28,3 +28,4 @@ for suite in attention s2 iq2 moe gdn layer; do
 done
 sh dense/build.sh "$b/dense"
 sh e8p/check.sh --build-only
+sh compact/check.sh --build-only
