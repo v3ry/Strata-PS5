@@ -2,7 +2,7 @@
 
 Target: standalone inference with the Strata engine, not llama.cpp. No console binary or model execution yet.
 
-Run `sh ps5/check.sh` from the repository root on Linux with a C++17 compiler, libvulkan-dev, glslang-tools, spirv-tools and a Vulkan ICD (Mesa software rendering works). The harness selects the first physical device and requires host-coherent memory. It does not depend on PS5LM.
+Run `sh ps5/check.sh` from the repository root on Linux with a C++17 compiler, libzstd-dev, libvulkan-dev, glslang-tools, spirv-tools and a Vulkan ICD (Mesa software rendering works). The harness selects the first physical device and requires host-coherent memory. It does not depend on PS5LM.
 
 `rms_norm.comp` ports the FP32 contract in `engine/src/hy4flash_gguf/own/rms_norm.cu`, not its CUDA reduction order. Dispatch one group per row. Binding 0 is a float arena; push constants are column count, source offset, weight offset (UINT32_MAX when absent), destination offset, and epsilon. Offsets count floats. Rows must be contiguous, with disjoint or exactly identical source and destination and separate weights. The caller must enforce positive dimensions, valid bounds and 32-bit indexing.
 
@@ -21,6 +21,7 @@ The script builds temporary executables, compiles GLSL to SPIR-V, validates each
 |---|---|---|
 | `attention` | Partial NeoX rotary, KV append, online causal grouped-query attention, reset and capacity | Dense attention, not sparse QSA; tested separately from the recurrent block |
 | `s2` | Packed S2 matrix-vector products with Q8_0 activations, byte comparison against the CPU packer | Groups of 64, finite test inputs; not IQ2_S |
+| `iq2` | IQ2_S × FP32 using Strata’s codebook; all 1,024 upstream reference weights via basis vectors, then 1/2/4 blocks per row | Raw 82-byte blocks only, not a full quantized MoE layer |
 | `moe` | Top-k routing, SwiGLU, gated shared expert and weighted sum | FP32 experts |
 | `gdn` | Four-tap convolution and recurrent updates with grouped and modulo head mapping | One sequence at a time |
 | `layer` | Recurrent GDN + MoE decode block with FP32 or S2/Q8 projections, residuals and exact reset replay | Small deterministic weights, not a checkpoint |

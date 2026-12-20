@@ -17,7 +17,7 @@ awk '/^constexpr double RENORM_CLAMP/ {print} /^void reference\(/ {emit=1} emit 
 awk '/^void ref_step\(/ || /^void ref_conv\(/ {emit=1} emit {print} /^}/ {emit=0}' ../engine/src/kernels/gdn_parity.cpp > "$b/gdn_ref.hpp"
 awk '/auto act_val =/ {emit=1} /strata::kernels::s2_gemv_q8\(/ {emit=0} emit {print}' ../engine/src/kernels/s2_gemv_q8_parity.cpp > "$b/s2_ref.inc"
 awk '/^void ref_rope_neox\(/ {emit=1} emit {print} /^}/ {emit=0}' ../engine/src/kernels/qsa_parity.cpp > "$b/rope_ref.hpp"
-for suite in attention s2 moe gdn layer; do
+for suite in attention s2 iq2 moe gdn layer; do
     for src in "$suite"/*.comp; do
         out="$b/${src##*/}.spv"
         glslangValidator -V "$src" -o "$out"

@@ -1,0 +1,35 @@
+#version 450
+// IQ2_S: 256 weights per 82-byte block, alternating half-word alignment.
+layout(local_size_x=64) in;
+layout(binding=0,std430) buffer Heap { uint a[]; };
+layout(push_constant) uniform Params { uint weights, grid, inputVec, dst, blocks; } p;
+shared float sums[64];
+uint getByte(uint base, uint i) {
+    return bitfieldExtract(a[base+i/4],int(8*(i%4)),8);
+}
+void main() {
+    uint row=gl_WorkGroupID.x, lane=gl_LocalInvocationID.x;
+    float acc=0;
+    for (uint b=0;b<p.blocks;b++) {
+        uint off=(row*p.blocks+b)*82;
+        float d=unpackHalf2x16(a[p.weights+off/4])[(off/2)%2];
+        uint group=lane/8, sub=(lane/2)%4, code=lane/2;
+        uint hi=getByte(p.weights,off+66+group);
+        uint idx=getByte(p.weights,off+2+code) | (((hi>>(2*sub))&3u)<<8);
+        uint signs=getByte(p.weights,off+34+code);
+        uint scale=(getByte(p.weights,off+74+group)>>(4*(sub/2)))&15u;
+        float factor=d*(0.5+float(scale))*0.25;
+        for (uint k=0;k<4;k++) {
+            uint j=4*(lane%2)+k;
+            float w=factor*float(getByte(p.grid,8*idx+j));
+            if ((signs&(1u<<j))!=0) w=-w;
+            acc+=w*uintBitsToFloat(a[p.inputVec+256*b+4*lane+k]);
+        }
+    }
+    sums[lane]=acc;
+    for (uint n=32;n>0;n/=2) {
+        barrier();
+        if (lane<n) sums[lane]+=sums[lane+n];
+    }
+    if (lane==0) a[p.dst+row]=floatBitsToUint(sums[0]);
+}
