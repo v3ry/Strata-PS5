@@ -161,25 +161,46 @@ struct Shared {
 
 }  // namespace
 
+#ifdef STRATA_NATIVE_PAD_ONLY
+#include <unistd.h>
+extern "C" int __real_sceVideoOutOpen(int, int, int, void *);
+extern "C" int __wrap_sceVideoOutOpen(int user, int bus, int index, void *param) {
+  // Retry only the port acquisition, not SDL's other allocations.
+  for (int attempt = 0; ; ++attempt) {
+    const int rc = __real_sceVideoOutOpen(user, bus, index, param);
+    if (attempt == 0 || rc >= 0 || attempt == 20)
+      logf("D4: VideoOutOpen attempt=%d rc=0x%08x", attempt + 1, unsigned(rc));
+    if (rc >= 0 || attempt == 20) return rc;
+    usleep(250000);
+  }
+}
+extern "C" int sceSystemServiceLoadExec(const char *, const char *const *);
+extern "C" void catchReturnFromMain(int status) {
+  // Ask the native shell to close this title instead of libc exit (SIGSYS).
+  sceSystemServiceLoadExec("exit", nullptr);
+  _exit(status);
+}
+#endif
+
 int main() {
   g_log = std::fopen((std::string(DIR) + "native.log").c_str(), "w");
   logf("strata app start");
-  logf("D3: SDL hints");
+  logf("D4: SDL hints");
   SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, "1");
-  logf("D3: video init");
+  logf("D4: video init");
   if (SDL_Init(SDL_INIT_VIDEO) != 0) {
     logf("SDL_Init failed: %s", SDL_GetError());
     return 1;
   }
-  logf("D3: video OK, creating window");
+  logf("D4: video OK, creating window");
   SDL_Window *win = SDL_CreateWindow("Strata", 0, 0, SCR_W, SCR_H, SDL_WINDOW_BORDERLESS);
-  logf("D3: window=%d", win != nullptr);
+  logf("D4: window=%d", win != nullptr);
   SDL_Renderer *ren = win ? SDL_CreateRenderer(win, -1, SDL_RENDERER_SOFTWARE) : nullptr;
   if (ren) {
-    logf("D3: renderer OK, controller init");
+    logf("D4: renderer OK, controller init");
     if (SDL_InitSubSystem(SDL_INIT_JOYSTICK | SDL_INIT_GAMECONTROLLER) != 0)
       logf("controller init failed: %s", SDL_GetError());
-    else logf("D3: controller init OK");
+    else logf("D4: controller init OK");
   }
   if (!ren) {
     logf("window/renderer failed: %s", SDL_GetError());

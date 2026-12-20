@@ -12,7 +12,7 @@ source "$vulkan/tools/radv-link.sh"
 cp "$sdl/libSDL2.a" "$out/libSDL2-pad.a"
 ar d "$out/libSDL2-pad.a" SDL_ps5keyboard.c.o
 radv_link_recipe "$vulkan" "$sdk" "$out/libSDL2-pad.a"
-"$sdk/bin/prospero-lld" "${radv_linker_script[@]}" --eh-frame-hdr "${radv_link_flags[@]}" --version-script "$native/app-symbols.map" --exclude-libs=ALL -e _start -o "$out/pie.elf" "$out/crt.o" "$out/app.o" "${radv_link_inputs[@]}" --as-needed "$sdk"/target/lib/*.so
+"$sdk/bin/prospero-lld" "${radv_linker_script[@]}" --eh-frame-hdr --wrap=sceVideoOutOpen "${radv_link_flags[@]}" --version-script "$native/app-symbols.map" --exclude-libs=ALL -e _start -o "$out/pie.elf" "$out/crt.o" "$out/app.o" "${radv_link_inputs[@]}" --as-needed "$sdk"/target/lib/*.so
 "$tool" link --in "$out/pie.elf" --out "$out/eboot.elf" --stub-dir "$sdk/target/lib" --module-sdk 0x02000009 --companion-sdk 0x08050001 --file-name eboot.elf
 "$tool" self --sign --in "$out/eboot.elf" --out "$app/eboot.bin" --magic 0x1D3D154F
 "$tool" self --inspect --file "$app/eboot.bin" >/dev/null
