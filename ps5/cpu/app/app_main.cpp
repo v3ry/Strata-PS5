@@ -150,12 +150,23 @@ struct Shared {
 int main() {
   g_log = std::fopen((std::string(DIR) + "native.log").c_str(), "w");
   logf("strata app start");
-  if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_JOYSTICK | SDL_INIT_GAMECONTROLLER) != 0) {
+  logf("D2: SDL hints");
+  SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, "1");
+  logf("D2: video init");
+  if (SDL_Init(SDL_INIT_VIDEO) != 0) {
     logf("SDL_Init failed: %s", SDL_GetError());
     return 1;
   }
+  logf("D2: video OK, creating window");
   SDL_Window *win = SDL_CreateWindow("Strata", 0, 0, SCR_W, SCR_H, SDL_WINDOW_BORDERLESS);
+  logf("D2: window=%d", win != nullptr);
   SDL_Renderer *ren = win ? SDL_CreateRenderer(win, -1, SDL_RENDERER_SOFTWARE) : nullptr;
+  if (ren) {
+    logf("D2: renderer OK, controller init");
+    if (SDL_InitSubSystem(SDL_INIT_JOYSTICK | SDL_INIT_GAMECONTROLLER) != 0)
+      logf("controller init failed: %s", SDL_GetError());
+    else logf("D2: controller init OK");
+  }
   if (!ren) {
     logf("window/renderer failed: %s", SDL_GetError());
     return 1;
