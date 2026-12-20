@@ -26,3 +26,5 @@ for suite in attention s2 iq2 moe gdn layer; do
     ${CXX:-c++} -std=c++17 -O2 -I"$b" -I../engine/include ${CPPFLAGS:-} "$suite/test.cpp" -o "$b/$suite" -l:libvulkan.so.1
     "$b/$suite" "$b"
 done
+sh dense/build.sh "$b/dense"
+sh e8p/check.sh --build-only

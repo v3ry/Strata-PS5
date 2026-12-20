@@ -1,6 +1,29 @@
-# Strata PS5 — Vulkan operator tests
+# Strata PS5 — Vulkan inference prototype
 
-Target: standalone inference with the Strata engine, not llama.cpp. No console binary or model execution yet.
+Target: standalone inference with the Strata engine, not llama.cpp. Linux host only; no console binary yet.
+
+## Trained weights (opt-in, from repository root)
+
+Install the Vulkan dependencies below first. Use a fresh Python 3.11+ virtual environment and a local filesystem supporting sparse files.
+
+```sh
+python -m pip install numpy zstandard requests tokenizers==0.22.2
+m=$(mktemp -d)
+rev=93efa2f097d58c2a74874c7e644dbc9b0cee75a2
+for file in model.safetensors tokenizer.json; do
+  curl -fsSL "https://huggingface.co/HuggingFaceTB/SmolLM2-135M/resolve/$rev/$file" -o "$m/$file"
+done
+sh ps5/dense/build.sh "$m"
+python ps5/dense/pack.py "$m/model.safetensors" "$m/base.strata"
+python ps5/dense/generate.py "$m" "$m/base.strata" "$m/tokenizer.json" 12 'Once upon a time'
+OPENBLAS_NUM_THREADS=2 python ps5/dense/verify.py "$m" "$m/base.strata" "$m/model.safetensors"
+```
+
+The converter checks the checkpoint digest. `ps5_smol2_f32_v1` is an experimental FP32 profile inside the Strata container, not an upstream model release. The native reader feeds the Vulkan decoder through 30 layers with cached attention and greedy selection (128-token context). Python handles text tokenization. The independent NumPy check recomputes full prefixes from the original weights and checks token IDs and winning logits. Observed: `Once upon a time, there was a little girl named Lily. She lived in`.
+
+Separately, `sh ps5/e8p/check.sh` fetches byte ranges of the official Qwen4 Compact artifact at a pinned revision. It uses a temporary sparse file (11.49 GB logical size) to compare raw S2_E8P gate/up and down projections of the first expert against the upstream Python decoder and NumPy. It does not run the transforms, routing or full Qwen4 generation.
+
+## Operator tests
 
 Run `sh ps5/check.sh` from the repository root on Linux with a C++17 compiler, libzstd-dev, libvulkan-dev, glslang-tools, spirv-tools and a Vulkan ICD (Mesa software rendering works). The harness selects the first physical device and requires host-coherent memory. It does not depend on PS5LM.
 
@@ -26,11 +49,11 @@ The script builds temporary executables, compiles GLSL to SPIR-V, validates each
 | `gdn` | Four-tap convolution and recurrent updates with grouped and modulo head mapping | One sequence at a time |
 | `layer` | Recurrent GDN + MoE decode block with FP32 or S2/Q8 projections, residuals and exact reset replay | Small deterministic weights, not a checkpoint |
 
-The shared Vulkan arena uses host-coherent memory and synchronous dispatches with cached pipelines. This is a correctness harness; its timings do not predict console throughput. A full model needs a weight loader, supported tensor encodings, a multi-layer scheduler with memory partitioning, tokenizer and output sampling. Console builds and on-device parity are still outstanding.
+The shared Vulkan arena uses host-coherent memory and synchronous dispatches with cached pipelines. This is a correctness harness; its timings do not predict console throughput. Full Qwen4 needs architecture-specific layer scheduling, tensor decoding and memory partitioning. Console builds and on-device parity are still outstanding.
 
 ## Expert staging
 
-`artifact/experts.hpp` uses the upstream Zstd manifest and directory reader on trusted files. It validates body ranges against section 4 and reads a physical directory index into a caller-sized slot without loading the entire weight section. The 4/16 KiB tests use synthetic containers. Routing by logical expert ID, codec selection and binding these bodies to the compute pipeline are not implemented yet.
+`artifact/experts.hpp` uses the upstream Zstd manifest and directory reader on trusted files. It validates body ranges against section 4 and reads a physical directory index into a caller-sized slot without loading the entire weight section. The 4/16 KiB tests use synthetic containers. The E8P probe binds a fixed physical entry; general routing by logical expert ID and codec selection are not implemented yet.
 
 ## Native artifact preflight
 

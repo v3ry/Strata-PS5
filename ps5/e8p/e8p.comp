@@ -1,0 +1,27 @@
+#version 450
+// Strata S2_E8P, raw projection in the encoded basis. 70 bytes per 256 weights.
+layout(local_size_x=64) in;
+layout(binding=0,std430) buffer Heap { uint a[]; };
+layout(push_constant) uniform Args {uint src, weights, table, dst, blocks;} p;
+shared float sums[64];
+uint read8(uint base,uint i){return (a[base+i/4]>>(8*(i%4)))&255u;}
+void main(){
+    uint row=gl_WorkGroupID.x, lane=gl_LocalInvocationID.x;
+    float acc=0;
+    for(uint b=0;b<p.blocks;b++) {
+        uint off=(row*p.blocks+b)*70;
+        float d=unpackHalf2x16(a[p.weights+off/4])[(off/2)%2];
+        float scale=d*(float(read8(p.weights,off+2+lane/16))/255.0);
+        uint pairOff=off+6+2*(lane/2);
+        uint idx=read8(p.weights,pairOff), signs=read8(p.weights,pairOff+1);
+        for(uint k=0;k<4;k++) {
+            uint j=4*(lane%2)+k;
+            float w=scale*float(read8(p.table,idx*8+j));
+            if((signs&(1u<<j))!=0) w=-w;
+            acc+=w*uintBitsToFloat(a[p.src+b*256+lane*4+k]);
+        }
+    }
+    sums[lane]=acc;
+    for(uint n=32;n>0;n/=2){barrier(); if(lane<n) sums[lane]+=sums[lane+n];}
+    if(lane==0) a[p.dst+row]=floatBitsToUint(sums[0]);
+}

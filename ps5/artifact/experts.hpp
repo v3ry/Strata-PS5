@@ -22,6 +22,13 @@ public:
   const std::vector<artifact::StrataExpertEntry> &entries() const {
     return file.expert_directory();
   }
+  void trunk(uint64_t offset, void *dst, size_t bytes) const {
+    auto s = file.header().sections[1];
+    if (!dst || offset > s.byte_length || bytes > s.byte_length - offset)
+      throw std::length_error("trunk span");
+    std::string err;
+    if (!file.read_at(s.file_offset + offset, dst, bytes, err)) throw std::runtime_error(err);
+  }
   void load(size_t rank, void *dst, size_t capacity) const {
     const auto &e = entries().at(rank);
     if (!dst || e.body_bytes > capacity) throw std::length_error("expert slot too small");
