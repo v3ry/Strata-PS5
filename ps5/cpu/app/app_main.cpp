@@ -148,7 +148,7 @@ struct Shared {
 }  // namespace
 
 int main() {
-  g_log = std::fopen((std::string(DIR) + "ui01.log").c_str(), "w");
+  g_log = std::fopen((std::string(DIR) + "native.log").c_str(), "w");
   logf("strata app start");
   if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_JOYSTICK | SDL_INIT_GAMECONTROLLER) != 0) {
     logf("SDL_Init failed: %s", SDL_GetError());
@@ -240,6 +240,8 @@ int main() {
 #ifdef STRATA_PREVIEW
   bool started = false;
 #endif
+  unsigned frames = 0;
+  logf("controllers: %d; entering event loop", SDL_NumJoysticks());
   bool quit = false;
   while (!quit) {
     SDL_Event e;
@@ -366,7 +368,12 @@ int main() {
       start_gen(presets[0], ntok);
     }
 #endif
+    if (!frames) logf("before first present");
+    SDL_ClearError();
     SDL_RenderPresent(ren);
+    ++frames;
+    if (frames == 1 || frames == 60 || frames == 600)
+      logf("present returned: %u, flags=%x, error=%s", frames, SDL_GetWindowFlags(win), SDL_GetError());
     SDL_Delay(33);
   }
 
