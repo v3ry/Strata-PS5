@@ -235,31 +235,61 @@ private:
 // Greedy decoding: feeds the prompt `ids`, then emits up to `count` tokens and
 // stops early on token 0. Writes "token <id> logit <value>" per emitted token.
 // Shared by the host CLI below and the PS5 entry point (ps5/cpu/ps5_main.cpp).
+// Reusable engine: weights are loaded once, then any number of prompts can be
+// generated (the KV cache is rewritten from position 0 on every call).
+// `on_token(id, logit)` is called per emitted token; returning false stops.
+class StrataEngine {
+public:
+  explicit StrataEngine(const char *weights_path)
+      : weights_(load_weights(weights_path)), model_(weights_.data()) {}
+
+  static constexpr size_t context() { return CTX; }
+  static constexpr size_t vocab() { return V; }
+
+  // Returns the number of tokens emitted. Throws on invalid input.
+  template <class F>
+  size_t generate(std::vector<uint32_t> ids, size_t count, F &&on_token) {
+    if (ids.empty())
+      throw std::invalid_argument("empty prompt");
+    size_t remaining = count;
+    if (!remaining || ids.size() + remaining - 1 > CTX)
+      throw std::length_error("context");
+    for (uint32_t t : ids)
+      if (t >= V)
+        throw std::invalid_argument("token out of range");
+
+    size_t emitted = 0;
+    for (size_t pos = 0;; pos++) {
+      model_.step(ids[pos], pos);
+      if (pos + 1 < ids.size())
+        continue;
+      const std::vector<float> &logits = model_.logits();
+      for (float v : logits)
+        if (!std::isfinite(v))
+          throw std::runtime_error("nonfinite logits");
+      const size_t id = size_t(std::max_element(logits.begin(), logits.end()) - logits.begin());
+      emitted++;
+      const bool go = on_token(id, logits[id]);
+      if (!go || !id || !--remaining)
+        break;
+      ids.push_back(uint32_t(id));
+    }
+    return emitted;
+  }
+
+private:
+  std::vector<float> weights_;
+  Model model_;
+};
+
 int strata_generate(const char *weights_path, size_t count,
                     std::vector<uint32_t> ids, FILE *out) try {
-  if (ids.empty())
-    throw std::invalid_argument("empty prompt");
-  size_t remaining = count;
-  if (!remaining || ids.size() + remaining - 1 > CTX)
-    throw std::length_error("context");
-
-  const std::vector<float> weights = load_weights(weights_path);
-  Model model(weights.data());
-  for (size_t pos = 0;; pos++) {
-    model.step(ids[pos], pos);
-    if (pos + 1 < ids.size())
-      continue;
-    const std::vector<float> &logits = model.logits();
-    for (float v : logits)
-      if (!std::isfinite(v))
-        throw std::runtime_error("nonfinite logits");
-    const size_t id = size_t(std::max_element(logits.begin(), logits.end()) - logits.begin());
-    std::fprintf(out, "token %zu logit %.9g\n", id, double(logits[id]));
+  StrataEngine engine(weights_path);
+  engine.generate(std::move(ids), count, [out](size_t id, float logit) {
+    std::fprintf(out, "token %zu logit %.9g\n", id, double(logit));
     std::fflush(out);
-    if (!id || !--remaining)
-      break;
-    ids.push_back(uint32_t(id));
-  }
+    return true;
+  });
   return 0;
 } catch (const std::exception &e) {
   std::fprintf(stderr, "%s\n", e.what());
