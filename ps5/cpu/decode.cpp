@@ -1,3 +1,4 @@
+#include <cstring>
 #include "fast.hpp"
 // CPU decoder for the PS5 test profile ps5_smol2_f32_v1 (SmolLM2-135M, FP32).
 // Portable C++17: no Vulkan, no zstd, no Strata runtime. It reads the raw FP32
@@ -15,23 +16,30 @@
 
 namespace {
 
+#ifdef STRATA_QWEN
+static_assert(STRATA_BITS == 4);
+constexpr size_t D=2048,H=11008,V=151936,NL=36,NH=16,NKV=2,HD=128,HALF=64,QKV=D+2*NKV*HD,CTX=640;
+constexpr float EPS=1e-6f,THETA=1000000.f;
+#else
 constexpr size_t D = 576, H = 1536, V = 49152, NL = 30;
 constexpr size_t NH = 9, NKV = 3, HD = 64, HALF = HD / 2;
 constexpr size_t QKV = D + 2 * NKV * HD, CTX = 128;
 constexpr float EPS = 1e-5f;
 constexpr double THETA = 1e5;
+#endif
 constexpr size_t EMBED = V * D;
 constexpr size_t STRIDE = 2 * D + D * (QKV + D + 3 * H);
 constexpr size_t WORDS = EMBED + D + NL * STRIDE;
 constexpr uint32_t SECTION_WEIGHTS = 1;
 
 struct Layer {
-  std::vector<float> in_norm, post_norm;
+  std::vector<float> in_norm, post_norm, bias;
   fast::Matrix qkv, o, gate, up, down;
 };
 
 // Weight layout written by ps5/dense/pack.py (per layer, row-major [out][in]):
 // input_norm, [q;k;v], o, post_norm, gate, up, down.
+#ifndef STRATA_QWEN
 Layer layer_at(const float *p) {
   Layer l{};
   l.in_norm.assign(p, p+D);
@@ -87,6 +95,7 @@ std::vector<float> load_weights(const char *path) {
   throw std::runtime_error("weight section not found");
 }
 
+#endif
 void rmsnorm(const float *x, const float *w, float *y) {
   float ss = 0.f;
   for (size_t i = 0; i < D; i++)
@@ -124,14 +133,29 @@ void rope(float *v, size_t heads, size_t pos, const RopeTable &t) {
 
 class Model {
 public:
-  explicit Model(const float *w)
-      : final_norm_(w + EMBED, w + EMBED + D), x_(D), y_(D), qkv_(QKV), z_(D),
+  #ifdef STRATA_QWEN
+  explicit Model(const char *path) : final_norm_(D), x_(D),
+#else
+  explicit Model(const float *w) : final_norm_(w + EMBED, w + EMBED + D), x_(D),
+#endif
+ y_(D), qkv_(QKV), z_(D),
         t_(D), g_(H), u_(H), act_(H), logits_(V), scores_(CTX),
         kc_(NL * CTX * NKV * HD), vc_(NL * CTX * NKV * HD) {
+    #ifdef STRATA_QWEN
+    FILE *fp=std::fopen(path,"rb");
+    auto read=[&](void *buf,size_t bytes){if(!fp || std::fread(buf,1,bytes,fp)!=bytes) std::abort();};
+    char magic[8]; read(magic,8); if(std::memcmp(magic,"SQ25Q4V1",8)) std::abort();
+    auto matrix=[&](fast::Matrix &m,size_t n){auto i=m.f.size(),j=m.q.size();m.f.resize(i+n/32);m.q.resize(j+n/2);read(m.f.data()+i,n/8);read(m.q.data()+j,n/2);};
+    auto floats=[&](std::vector<float>&v,size_t n){v.resize(n);read(v.data(),4*n);};
+    matrix(embed_,EMBED); floats(final_norm_,D);layers_.resize(NL);
+    for(auto &l:layers_){floats(l.in_norm,D);floats(l.post_norm,D);matrix(l.qkv,D*D);matrix(l.qkv,NKV*HD*D);matrix(l.qkv,NKV*HD*D);floats(l.bias,QKV);matrix(l.o,D*D);matrix(l.gate,H*D);matrix(l.up,H*D);matrix(l.down,D*H);}
+    std::fclose(fp);
+#else
     embed_.pack(w, EMBED);
     const float *p = w + EMBED + D;
     for (size_t l = 0; l < NL; l++, p += STRIDE)
       layers_.push_back(layer_at(p));
+#endif
   }
 
   // Processes token `id` at absolute position `pos`, updating the KV cache.
@@ -141,6 +165,9 @@ public:
       const Layer &L = layers_[l];
       rmsnorm(x_.data(), L.in_norm.data(), y_.data());
       matvec(L.qkv, y_.data(), qkv_.data(), QKV, D);
+#ifdef STRATA_QWEN
+      for(size_t i=0;i<QKV;++i) qkv_[i]+=L.bias[i];
+#endif
       float *q = qkv_.data(), *k = q + D, *v = k + NKV * HD;
       rope(q, NH, pos, rope_);
       rope(k, NKV, pos, rope_);
@@ -177,7 +204,7 @@ private:
 
   // Causal grouped-query attention; query head h reads KV head h / (NH / NKV).
   void attend(size_t l, size_t pos, const float *q) {
-    const float scale = 1.f / 8.f; // 1 / sqrt(HD)
+    const float scale = 1.f / std::sqrt(float(HD)); // 1 / sqrt(HD)
     const size_t group = NH / NKV;
     for (size_t h = 0; h < NH; h++) {
       const size_t kvh = h / group;
@@ -238,14 +265,18 @@ namespace {
 class StrataEngine {
 public:
   explicit StrataEngine(const char *weights_path)
-      : model_(load_weights(weights_path).data()) {}
+      #ifdef STRATA_QWEN
+ : model_(weights_path) {}
+#else
+ : model_(load_weights(weights_path).data()) {}
+#endif
 
   static constexpr size_t context() { return CTX; }
   static constexpr size_t vocab() { return V; }
 
   // Returns the number of tokens emitted. Throws on invalid input.
   template <class F>
-  size_t generate(const std::vector<uint32_t> &ids, size_t count, F &&on_token) {
+  size_t generate(const std::vector<uint32_t> &ids, size_t count, F &&on_token, bool benchmark=false) {
     uint32_t next=0;
     if (ids.empty())
       throw std::invalid_argument("empty prompt");
@@ -268,7 +299,12 @@ public:
       const size_t id = size_t(std::max_element(logits.begin(), logits.end()) - logits.begin());
       emitted++;
       const bool go = on_token(id, logits[id]);
-      if (!go || !id || !--remaining)
+      #ifdef STRATA_QWEN
+      const bool eos=id==151645 || id==151643;
+#else
+      const bool eos=!id;
+#endif
+      if (!go || (!benchmark && eos) || !--remaining)
         break;
       next=uint32_t(id);
     }

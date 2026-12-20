@@ -80,6 +80,9 @@ def main():
     vocab = spec["model"]["vocab"]
     special = {a["id"]: a["content"] for a in spec["added_tokens"]}
     n = max(max(vocab.values()), max(special)) + 1
+    qwen = special.get(151644) == "<|im_start|>" and n <= 151936
+    prefix = "qwen-" if qwen else ""
+    if qwen: n = 151936
     u2b = {u: b for b, u in bytes_to_unicode().items()}
     pieces = [b""] * n
     for s, i in vocab.items():
@@ -93,17 +96,18 @@ def main():
         body += p
     offs.append(len(body))
     blob += struct.pack(f"<{n + 1}I", *offs) + body
-    (out / "vocab.bin").write_bytes(bytes(blob))
+    (out / (prefix + "vocab.bin")).write_bytes(bytes(blob))
     print(f"vocab.bin: {n} tokens, {len(blob)} bytes")
 
     tk = Tokenizer.from_file(tok_path)
     lines = []
-    for text in PRESETS:
+    for label in (["Bonjour, presente-toi en francais.", "Explique la gravite simplement.", "Combien font 17 fois 23 ?", "Ecris un court poeme sur la mer.", "Explain how a CPU works.", "What is the capital of France?"] if qwen else PRESETS):
+        text = f"<|im_start|>user\n{label}<|im_end|>\n<|im_start|>assistant\n" if qwen else label
         ids = tk.encode(text).ids
         back = b"".join(pieces[i] for i in ids).decode()
         assert back == text, (text, back)  # round-trip through our own table
-        lines.append(f"{text}\t{' '.join(map(str, ids))}")
-    (out / "presets.txt").write_text("\n".join(lines) + "\n")
+        lines.append(f"{label}\t{' '.join(map(str, ids))}")
+    (out / (prefix + "presets.txt")).write_text("\n".join(lines) + "\n")
     print("presets:", len(lines))
 
 

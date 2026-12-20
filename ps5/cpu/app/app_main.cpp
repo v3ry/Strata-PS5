@@ -216,9 +216,14 @@ int main() {
     return 1;
   }
 
+#ifdef STRATA_QWEN
+  const char *vf="qwen-vocab.bin", *pf="qwen-presets.txt", *mf="qwen3b.strata";
+#else
+  const char *vf="vocab.bin", *pf="presets.txt", *mf="base.strata";
+#endif
   Vocab vocab;
-  const bool vocab_ok = vocab.load(std::string(DIR) + "vocab.bin");
-  std::vector<Preset> presets = load_presets(std::string(DIR) + "presets.txt");
+  const bool vocab_ok = vocab.load(std::string(DIR) + vf);
+  std::vector<Preset> presets = load_presets(std::string(DIR) + pf);
   logf("vocab=%d presets=%zu", int(vocab_ok), presets.size());
 
   Shared sh;
@@ -226,7 +231,7 @@ int main() {
   std::thread loader([&] {
     try {
       const auto t0 = std::chrono::steady_clock::now();
-      engine = std::make_unique<StrataEngine>((std::string(DIR) + "base.strata").c_str());
+      engine = std::make_unique<StrataEngine>((std::string(DIR) + mf).c_str());
       const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
       std::lock_guard<std::mutex> lk(sh.m);
       sh.status = "Pret en " + std::to_string(s).substr(0, 4) + " s";
@@ -380,7 +385,13 @@ int main() {
     g.fill(48, 91, 1184, 1, line);
     g.text(48, 115, "SmolLM2", FG, 1.45f);
     char mode[64];
-    std::snprintf(mode, sizeof mode, "v0.2 / 135M / %s / %dT", STRATA_BITS==32?"FP32":STRATA_BITS==8?"Q8":"Q4", STRATA_THREADS);
+    std::snprintf(mode, sizeof mode,
+#ifdef STRATA_QWEN
+"v0.2.1 / Qwen 3B / %s / %dT"
+#else
+"v0.2 / 135M / %s / %dT"
+#endif
+, STRATA_BITS==32?"FP32":STRATA_BITS==8?"Q8":"Q4", STRATA_THREADS);
     g.text(48, 173, mode, DIM, .63f);
     char rate[48], count[48];
     std::snprintf(rate, sizeof rate, "%.2f tok/s", secs > 0 ? toks / secs : 0.);

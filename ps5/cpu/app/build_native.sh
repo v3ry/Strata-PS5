@@ -7,7 +7,7 @@ app="$out/STRT00002"
 mkdir -p "$app/sce_sys" "$app/sce_module"
 cc() { PS5_PAYLOAD_SDK="$sdk" sh "$vulkan/tooling/prospero-clang18" "$@"; }
 cc -std=c++20 -O2 -fno-exceptions -fno-rtti -c "$native/app_crt.cpp" -o "$out/crt.o"
-cc -DSTRATA_NATIVE_PAD_ONLY -std=c++17 -fexceptions -fcxx-exceptions -frtti -O3 -mavx2 -mfma -DSTRATA_BITS=${STRATA_BITS:-8} -DSTRATA_THREADS=${STRATA_THREADS:-4} -I"$sdl/../include" -I"$sdl/include" -I"$sdl/include-config-release/SDL2" -c app_main.cpp -o "$out/app.o"
+cc ${STRATA_QWEN:+-DSTRATA_QWEN} -DSTRATA_NATIVE_PAD_ONLY -std=c++17 -fexceptions -fcxx-exceptions -frtti -O3 -mavx2 -mfma -DSTRATA_BITS=${STRATA_BITS:-8} -DSTRATA_THREADS=${STRATA_THREADS:-4} -I"$sdl/../include" -I"$sdl/include" -I"$sdl/include-config-release/SDL2" -c app_main.cpp -o "$out/app.o"
 source "$vulkan/tools/radv-link.sh"
 cp "$sdl/libSDL2.a" "$out/libSDL2-pad.a"
 ar d "$out/libSDL2-pad.a" SDL_ps5keyboard.c.o
