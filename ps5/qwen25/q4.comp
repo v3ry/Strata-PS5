@@ -1,0 +1,28 @@
+#version 450
+layout(local_size_x=64) in;
+layout(std430,binding=0) buffer InputData { uint v[]; } src;
+layout(push_constant) uniform Args { uint scales; uint packedW; uint x; uint y; } p;
+shared float sums[64];
+void main(){
+    uint lane=gl_LocalInvocationID.x, row=gl_WorkGroupID.x;
+    uint blockId=row*64+lane;
+    float acc=0.0;
+    for(uint i=0;i<4;i++){
+        uint w=src.v[p.packedW+blockId*4+i];
+        uvec4 bytes=uvec4(w) >> uvec4(0,8,16,24);
+        vec4 lo=vec4(bytes & 15u)-8.0, hi=vec4((bytes>>4u)&15u)-8.0;
+        uint a=p.x+lane*32+i*4;
+        vec4 l,h;
+        for(uint j=0;j<4;j++){
+            l[j]=uintBitsToFloat(src.v[a+j]);
+            h[j]=uintBitsToFloat(src.v[a+16+j]);
+        }
+        acc+=dot(lo,l)+dot(hi,h);
+    }
+    sums[lane]=acc*uintBitsToFloat(src.v[p.scales+blockId]);
+    for(uint s=32;s>0;s>>=1){
+        barrier();
+        if(lane<s) sums[lane]+=sums[lane+s];
+    }
+    if(lane==0) src.v[p.y+row]=floatBitsToUint(sums[0]);
+}
