@@ -1,24 +1,45 @@
 #version 450
-// Strata S2_E8P, raw projection in the encoded basis. 70 bytes per 256 weights.
+// Compact GEMV: Strata SK code IDs or 16 for BF16, byte stride per 256 weights.
 layout(local_size_x=64) in;
 layout(binding=0,std430) buffer Heap { uint a[]; };
-layout(push_constant) uniform Args {uint src, weights, table, dst, blocks;} p;
+layout(push_constant) uniform Args {uint src, weights, table, dst, blocks, code, stride;} p;
 shared float sums[64];
 uint read8(uint base,uint i){return (a[base+i/4]>>(8*(i%4)))&255u;}
 void main(){
     uint row=gl_WorkGroupID.x, lane=gl_LocalInvocationID.x;
     float acc=0;
     for(uint b=0;b<p.blocks;b++) {
-        uint off=(row*p.blocks+b)*70;
-        float d=unpackHalf2x16(a[p.weights+off/4])[(off/2)%2];
-        float scale=d*(float(read8(p.weights,off+2+lane/16))/255.0);
-        uint pairOff=off+6+2*(lane/2);
-        uint idx=read8(p.weights,pairOff), signs=read8(p.weights,pairOff+1);
+        uint off=(row*p.blocks+b)*p.stride, q=off+6;
+        float scale=1.0;
+        if(p.code!=16){
+            float d=unpackHalf2x16(a[p.weights+off/4])[(off/2)%2];
+            scale=d*(float(read8(p.weights,off+2+lane/16))/255.0);
+        }
         for(uint k=0;k<4;k++) {
-            uint j=4*(lane%2)+k;
-            float w=scale*float(read8(p.table,idx*8+j));
-            if((signs&(1u<<j))!=0) w=-w;
-            acc+=w*uintBitsToFloat(a[p.src+b*256+lane*4+k]);
+            uint i=4*lane+k;
+            float w=0;
+            if(p.code==16) { // BF16 router, no quantization header
+                uint pair=a[p.weights+off/4+i/2];
+                w=uintBitsToFloat((pair>>((i%2)*16))<<16);
+            } else if(p.code==7){
+                uint j=i%8, pairOff=q+2*(i/8);
+                uint idx=read8(p.weights,pairOff), signs=read8(p.weights,pairOff+1);
+                w=float(read8(p.table,idx*8+j));
+                if((signs&(1u<<j))!=0) w=-w;
+            } else if(p.code==1){
+                uint trit=read8(p.weights,q+i/5);
+                for(uint t=0;t<i%5;t++) trit/=3;
+                w=float(trit%3)-1.0;
+            } else if(p.code==3){
+                uint low=(read8(p.weights,q+i/4)>>(2*(i%4)))&3u;
+                uint high=(read8(p.weights,q+64+i/8)>>(i%8))&1u;
+                w=float(low|(high<<2))-3.5;
+            } else if(p.code==4){
+                w=float((read8(p.weights,q+i/2)>>(4*(i%2)))&15u)-7.5;
+            } else if(p.code==8){
+                w=float(bitfieldExtract(int(read8(p.weights,q+i)),0,8));
+            }
+            acc+=scale*w*uintBitsToFloat(a[p.src+b*256+i]);
         }
     }
     sums[lane]=acc;

@@ -1,0 +1,23 @@
+#version 450
+layout(local_size_x=64) in;
+layout(binding=0,std430) buffer Heap {uint a[];};
+layout(push_constant) uniform Args {uint src,dst,scale;} p;
+shared float v[128];
+void main(){
+    uint lane=gl_LocalInvocationID.x, base=128*gl_WorkGroupID.x;
+    for(uint i=lane;i<128;i+=64){
+        float x=uintBitsToFloat(a[p.src+base+i]);
+        if(p.scale!=0) x/=unpackHalf2x16(a[p.scale+(base+i)/2])[i%2];
+        v[i]=x;
+    }
+    for(uint h=1;h<128;h*=2){
+        barrier();
+        uint lo=2*h*(lane/h)+lane%h;
+        float x=v[lo], y=v[lo+h];
+        v[lo]=x+y;
+        v[lo+h]=x-y;
+    }
+    barrier();
+    for(uint i=lane;i<128;i+=64)
+        a[p.dst+base+i]=floatBitsToUint(v[i]*inversesqrt(128.0));
+}

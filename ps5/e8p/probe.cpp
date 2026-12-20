@@ -14,10 +14,10 @@ int main(int argc,char **argv) try {
   experts.load(0,a.data+bank,e.body_bytes);
   std::ofstream out(argv[3],std::ios::binary);
   for(U i=0;i<2048;i++) a.data[i]=(int(i%101)-50)/64.f;
-  struct Args { U src,weights,grid,y,blocks; };
+  struct Args { U src,weights,grid,y,blocks,code,stride; };
   for(bool down : {false,true}) {
     U rows=down?2048:1024;
-    a.run(argv[2],Args{0,bank+(down?e.dn_offset/4:256),table,dst,down?2u:8u},rows);
+    a.run(argv[2],Args{0,bank+(down?e.dn_offset/4:256),table,dst,down?2u:8u,7u,70u},rows);
     out.write(reinterpret_cast<char*>(a.data+dst),rows*4);
   }
   out.close();
