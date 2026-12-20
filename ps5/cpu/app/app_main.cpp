@@ -9,6 +9,20 @@
 //
 // Controls: D-pad up/down = choose prompt, Cross = generate, Square = stop,
 //           L1/R1 = tokens -/+ 8, Circle = clear output, Options = quit.
+#ifdef STRATA_NATIVE_PAD_ONLY
+#include <SDL2/SDL.h>
+struct SDL_VideoDevice;
+extern "C" SDL_bool PS5_HasScreenKeyboardSupport(SDL_VideoDevice *) { return SDL_FALSE; }
+extern "C" SDL_bool PS5_IsScreenKeyboardShown(SDL_VideoDevice *, SDL_Window *) { return SDL_FALSE; }
+extern "C" void PS5_HideScreenKeyboard(SDL_VideoDevice *, SDL_Window *) {}
+extern "C" void PS5_ShowScreenKeyboard(SDL_VideoDevice *, SDL_Window *) {}
+// Native title uses DualSense only. Keep SDL's optional PS5 keyboard
+// object out of the static link, including event pumping and teardown.
+extern "C" int PS5_Keyboard_Init(void) { return 0; }
+extern "C" int PS5_Keyboard_Open(void) { return 0; }
+extern "C" int PS5_Keyboard_PumpEvents(void) { return 0; }
+extern "C" int PS5_Keyboard_Close(void) { return 0; }
+#endif
 #define STRATA_PS5 1  // drop the host CLI main()
 #include "../decode.cpp"
 #include "font.h"
@@ -150,22 +164,22 @@ struct Shared {
 int main() {
   g_log = std::fopen((std::string(DIR) + "native.log").c_str(), "w");
   logf("strata app start");
-  logf("D2: SDL hints");
+  logf("D3: SDL hints");
   SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, "1");
-  logf("D2: video init");
+  logf("D3: video init");
   if (SDL_Init(SDL_INIT_VIDEO) != 0) {
     logf("SDL_Init failed: %s", SDL_GetError());
     return 1;
   }
-  logf("D2: video OK, creating window");
+  logf("D3: video OK, creating window");
   SDL_Window *win = SDL_CreateWindow("Strata", 0, 0, SCR_W, SCR_H, SDL_WINDOW_BORDERLESS);
-  logf("D2: window=%d", win != nullptr);
+  logf("D3: window=%d", win != nullptr);
   SDL_Renderer *ren = win ? SDL_CreateRenderer(win, -1, SDL_RENDERER_SOFTWARE) : nullptr;
   if (ren) {
-    logf("D2: renderer OK, controller init");
+    logf("D3: renderer OK, controller init");
     if (SDL_InitSubSystem(SDL_INIT_JOYSTICK | SDL_INIT_GAMECONTROLLER) != 0)
       logf("controller init failed: %s", SDL_GetError());
-    else logf("D2: controller init OK");
+    else logf("D3: controller init OK");
   }
   if (!ren) {
     logf("window/renderer failed: %s", SDL_GetError());

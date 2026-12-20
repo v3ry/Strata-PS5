@@ -7,9 +7,11 @@ app="$out/STRT00002"
 mkdir -p "$app/sce_sys" "$app/sce_module"
 cc() { PS5_PAYLOAD_SDK="$sdk" sh "$vulkan/tooling/prospero-clang18" "$@"; }
 cc -std=c++20 -O2 -fno-exceptions -fno-rtti -c "$native/app_crt.cpp" -o "$out/crt.o"
-cc -std=c++17 -fexceptions -fcxx-exceptions -frtti -O2 -I"$sdl/../include" -I"$sdl/include" -I"$sdl/include-config-release/SDL2" -c app_main.cpp -o "$out/app.o"
+cc -DSTRATA_NATIVE_PAD_ONLY -std=c++17 -fexceptions -fcxx-exceptions -frtti -O2 -I"$sdl/../include" -I"$sdl/include" -I"$sdl/include-config-release/SDL2" -c app_main.cpp -o "$out/app.o"
 source "$vulkan/tools/radv-link.sh"
-radv_link_recipe "$vulkan" "$sdk" "$sdl/libSDL2.a"
+cp "$sdl/libSDL2.a" "$out/libSDL2-pad.a"
+ar d "$out/libSDL2-pad.a" SDL_ps5keyboard.c.o
+radv_link_recipe "$vulkan" "$sdk" "$out/libSDL2-pad.a"
 "$sdk/bin/prospero-lld" "${radv_linker_script[@]}" --eh-frame-hdr "${radv_link_flags[@]}" --version-script "$native/app-symbols.map" --exclude-libs=ALL -e _start -o "$out/pie.elf" "$out/crt.o" "$out/app.o" "${radv_link_inputs[@]}" --as-needed "$sdk"/target/lib/*.so
 "$tool" link --in "$out/pie.elf" --out "$out/eboot.elf" --stub-dir "$sdk/target/lib" --module-sdk 0x02000009 --companion-sdk 0x08050001 --file-name eboot.elf
 "$tool" self --sign --in "$out/eboot.elf" --out "$app/eboot.bin" --magic 0x1D3D154F
