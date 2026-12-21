@@ -179,6 +179,47 @@ static int bench(int argc,const char **argv){
 int main(int argc,const char **argv){logfile=stdout;return bench(argc,argv);}
 #else
 #include <unistd.h>
+extern "C" {
+int sceNetInit();
+int sceNetPoolCreate(const char*, int, int);
+int sceNetPoolDestroy(int);
+int sceSslInit(size_t);
+int sceSslTerm(int);
+int sceHttp2Init(int, int, size_t, int);
+int sceHttp2Term(int);
+int sceHttp2CreateTemplate(int, const char*, int, int);
+int sceHttp2DeleteTemplate(int);
+int sceHttp2CreateRequestWithURL(int, const char*, const char*, uint64_t);
+int sceHttp2DeleteRequest(int);
+int sceHttp2SendRequest(int, const void*, size_t);
+int sceHttp2GetStatusCode(int, int*);
+int sceHttp2ReadData(int, void*, size_t);
+}
+static int download_file(const char* url, const char* dest){
+  int netMemId=-1, sslCtxId=-1, httpCtxId=-1, tmplId=-1, reqId=-1;
+  int rc=0, status=-1, len=0;
+  char buf[0x10000];
+  FILE* f=fopen(dest,"wb"); if(!f) return -1;
+  if(sceNetInit()){rc=-2;goto out;}
+  if((netMemId=sceNetPoolCreate("http",32*1024,0))<0){rc=-3;goto out;}
+  if((sslCtxId=sceSslInit(256*1024))<0){rc=-4;goto out;}
+  if((httpCtxId=sceHttp2Init(netMemId,sslCtxId,256*1024,1))<0){rc=-5;goto out;}
+  if((tmplId=sceHttp2CreateTemplate(httpCtxId,"strata/1.0",1,1))<0){rc=-6;goto out;}
+  if((reqId=sceHttp2CreateRequestWithURL(tmplId,"GET",url,0))<0){rc=-7;goto out;}
+  if(sceHttp2SendRequest(reqId,nullptr,0)){rc=-8;goto out;}
+  if(sceHttp2GetStatusCode(reqId,&status)){rc=-9;goto out;}
+  if(status!=200){rc=status;goto out;}
+  while((len=sceHttp2ReadData(reqId,buf,sizeof(buf)))>0) fwrite(buf,1,(size_t)len,f);
+  if(len<0) rc=-10;
+out:
+  fclose(f);
+  if(reqId!=-1) sceHttp2DeleteRequest(reqId);
+  if(tmplId!=-1) sceHttp2DeleteTemplate(tmplId);
+  if(httpCtxId!=-1) sceHttp2Term(httpCtxId);
+  if(sslCtxId!=-1) sceSslTerm(sslCtxId);
+  if(netMemId!=-1) sceNetPoolDestroy(netMemId);
+  return rc;
+}
 extern "C" int sceSystemServiceLoadExec(const char *, const char *const *);
 extern "C" void catchReturnFromMain(int status) {
  if(logfile) fclose(logfile);
@@ -188,6 +229,8 @@ extern "C" void catchReturnFromMain(int status) {
 int main(){
  logfile=fopen("/data/strata/gpu.log","w"); if(!logfile)return 1;
  setbuf(logfile,nullptr);fprintf(logfile,"Strata GPU test 0.2.3 G4 start\n");
+ {int drc=download_file("http://192.168.0.137:8000/test.txt","/data/strata/http-test.txt");
+  fprintf(logfile,"http test rc=%d\n",drc);}
  const char* args[]={"probe","/data/strata/qwen3b.strata","/app0/q.spv"};
  try{int rc=bench(3,args);fprintf(logfile,"status %d\\n",rc);return rc;}
  catch(const std::exception& e){fprintf(logfile,"error %s\\n",e.what());return 2;}
