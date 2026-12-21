@@ -179,6 +179,7 @@ static int bench(int argc,const char **argv){
 int main(int argc,const char **argv){logfile=stdout;return bench(argc,argv);}
 #else
 #include <unistd.h>
+#include <sys/time.h>
 extern "C" {
 int sceNetInit();
 int sceNetPoolCreate(const char*, int, int);
@@ -198,19 +199,26 @@ int sceHttp2ReadData(int, void*, size_t);
 static int download_file(const char* url, const char* dest){
   int netMemId=-1, sslCtxId=-1, httpCtxId=-1, tmplId=-1, reqId=-1;
   int rc=0, status=-1, len=0;
-  char buf[0x10000];
+  static char buf[0x100000]; /* 1 MiB read buffer */
+  long long total=0;
+  struct timeval t0,t1;
   FILE* f=fopen(dest,"wb"); if(!f) return -1;
+  setvbuf(f,nullptr,_IOFBF,1024*1024);
+  gettimeofday(&t0,nullptr);
   if(sceNetInit()){rc=-2;goto out;}
-  if((netMemId=sceNetPoolCreate("http",32*1024,0))<0){rc=-3;goto out;}
-  if((sslCtxId=sceSslInit(256*1024))<0){rc=-4;goto out;}
-  if((httpCtxId=sceHttp2Init(netMemId,sslCtxId,256*1024,1))<0){rc=-5;goto out;}
-  if((tmplId=sceHttp2CreateTemplate(httpCtxId,"strata/1.0",1,1))<0){rc=-6;goto out;}
+  if((netMemId=sceNetPoolCreate("http",1024*1024,0))<0){rc=-3;goto out;}
+  if((sslCtxId=sceSslInit(1024*1024))<0){rc=-4;goto out;}
+  if((httpCtxId=sceHttp2Init(netMemId,sslCtxId,4*1024*1024,1))<0){rc=-5;goto out;}
+  if((tmplId=sceHttp2CreateTemplate(httpCtxId,"strata/1.0",3,1))<0){rc=-6;goto out;}
   if((reqId=sceHttp2CreateRequestWithURL(tmplId,"GET",url,0))<0){rc=-7;goto out;}
   if(sceHttp2SendRequest(reqId,nullptr,0)){rc=-8;goto out;}
   if(sceHttp2GetStatusCode(reqId,&status)){rc=-9;goto out;}
   if(status!=200){rc=status;goto out;}
-  while((len=sceHttp2ReadData(reqId,buf,sizeof(buf)))>0) fwrite(buf,1,(size_t)len,f);
+  while((len=sceHttp2ReadData(reqId,buf,sizeof(buf)))>0){ fwrite(buf,1,(size_t)len,f); total+=len; }
   if(len<0) rc=-10;
+  gettimeofday(&t1,nullptr);
+  { double dt=(t1.tv_sec-t0.tv_sec)+(t1.tv_usec-t0.tv_usec)/1e6;
+    fprintf(logfile,"download %lld bytes in %.2fs = %.1f MB/s\n", total, dt, dt>0? total/dt/1e6 : 0.0); }
 out:
   fclose(f);
   if(reqId!=-1) sceHttp2DeleteRequest(reqId);
