@@ -36,7 +36,7 @@ public:
  VkDescriptorPoolSize size{type,1}; VkDescriptorPool dp; VkDescriptorPoolCreateInfo dpi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,nullptr,0,1,1,&size}; CHECK(CreateDescriptorPool,d,&dpi,nullptr,&dp);
  VkDescriptorSetAllocateInfo sai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,nullptr,dp,1,&sl}; CHECK(AllocateDescriptorSets,d,&sai,&set);
  VkDescriptorBufferInfo info{buf,0,VK_WHOLE_SIZE}; VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,nullptr,set,0,0,1,type,nullptr,&info}; V(UpdateDescriptorSets)(d,1,&write,0,nullptr);
- VkPushConstantRange range{VK_SHADER_STAGE_COMPUTE_BIT,0,16}; VkPipelineLayoutCreateInfo li{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,nullptr,0,1,&sl,1,&range}; CHECK(CreatePipelineLayout,d,&li,nullptr,&layout);
+ VkPushConstantRange range{VK_SHADER_STAGE_COMPUTE_BIT,0,8}; VkPipelineLayoutCreateInfo li{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,nullptr,0,1,&sl,1,&range}; CHECK(CreatePipelineLayout,d,&li,nullptr,&layout);
  }
  void ensure_pipeline(const char *spv){
   if(pipeline) return;
@@ -51,8 +51,10 @@ public:
   V(CmdBindPipeline)(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,pipeline); V(CmdBindDescriptorSets)(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,layout,0,1,&set,0,nullptr);
  }
  template<class T> void dispatch(const T &pc,unsigned N){
-  static_assert(sizeof(T)==16);
+  static_assert(sizeof(T)==8);
   V(CmdPushConstants)(cmd,layout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(T),&pc); V(CmdDispatch)(cmd,N,1,1);
+  VkMemoryBarrier b{VK_STRUCTURE_TYPE_MEMORY_BARRIER,nullptr,VK_ACCESS_SHADER_WRITE_BIT,VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT};
+  V(CmdPipelineBarrier)(cmd,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,1,&b,0,nullptr,0,nullptr);
  }
  void flush(){
   VkMemoryBarrier barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER,nullptr,VK_ACCESS_SHADER_WRITE_BIT,VK_ACCESS_HOST_READ_BIT}; V(CmdPipelineBarrier)(cmd,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_HOST_BIT,0,1,&barrier,0,nullptr,0,nullptr); CHECK(EndCommandBuffer,cmd);

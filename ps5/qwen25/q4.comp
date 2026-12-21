@@ -1,33 +1,152 @@
 #version 450
 layout(local_size_x=64) in;
 layout(std430,binding=0) buffer InputData { uint v[]; } src;
-layout(push_constant) uniform Args { uint scales; uint packedW; uint x; uint y; } p;
-shared float sums[64];
-void main(){
-    uint lane=gl_LocalInvocationID.x, row=gl_WorkGroupID.x;
-    uint blocks=(p.packedW-p.scales)/gl_NumWorkGroups.x;
-    float total=0.0;
-    for(uint b=lane;b<blocks;b+=64){
-    uint blockId=row*blocks+b;
+layout(push_constant) uniform Args { uint op; uint off; } p;
+
+// Qwen2.5-3B geometry (matches ps5/cpu/decode.cpp STRATA_QWEN)
+#define D 2048u
+#define H 11008u
+#define V 151936u
+#define NL 36u
+#define NH 16u
+#define NKV 2u
+#define HD 128u
+#define HALF 64u
+#define QKV 2560u
+#define CTX 640u
+#define EPS 1e-6
+
+shared float sh[64];
+
+// op 0: Q4 matvec (GGUF Q4_0-style): one workgroup per output row.
+void matvec_q4(uint scales, uint wptr, uint x, uint y){
+  uint lane=gl_LocalInvocationID.x, row=gl_WorkGroupID.x;
+  uint blocks=(wptr-scales)/gl_NumWorkGroups.x;
+  float total=0.0;
+  for(uint bb=lane;bb<blocks;bb+=64u){
+    uint blockId=row*blocks+bb;
     float acc=0.0;
-    for(uint i=0;i<4;i++){
-        uint w=src.v[p.packedW+blockId*4+i];
-        uvec4 bytes=uvec4(w) >> uvec4(0,8,16,24);
-        vec4 lo=vec4(bytes & 15u)-8.0, hi=vec4((bytes>>4u)&15u)-8.0;
-        uint a=p.x+b*32+i*4;
-        vec4 l,h;
-        for(uint j=0;j<4;j++){
-            l[j]=uintBitsToFloat(src.v[a+j]);
-            h[j]=uintBitsToFloat(src.v[a+16+j]);
-        }
-        acc+=dot(lo,l)+dot(hi,h);
+    for(uint i=0u;i<4u;i++){
+      uint w=src.v[wptr+blockId*4u+i];
+      uvec4 bytes=uvec4(w)>>uvec4(0u,8u,16u,24u);
+      vec4 lo=vec4(bytes&15u)-8.0, hi=vec4((bytes>>4u)&15u)-8.0;
+      uint xx=x+bb*32u+i*4u;
+      vec4 l,h;
+      for(uint j=0u;j<4u;j++){ l[j]=uintBitsToFloat(src.v[xx+j]); h[j]=uintBitsToFloat(src.v[xx+16u+j]); }
+      acc+=dot(lo,l)+dot(hi,h);
     }
-    total+=acc*uintBitsToFloat(src.v[p.scales+blockId]);
+    total+=acc*uintBitsToFloat(src.v[scales+blockId]);
+  }
+  sh[lane]=total;
+  for(uint s=32u;s>0u;s>>=1u){ barrier(); if(lane<s) sh[lane]+=sh[lane+s]; }
+  if(lane==0u) src.v[y+row]=floatBitsToUint(sh[0]);
+}
+
+// op 1: rmsnorm. a=x, b=w, c=y.
+void rmsnorm(uint x, uint w, uint y){
+  uint lane=gl_LocalInvocationID.x;
+  float ss=0.0;
+  for(uint i=lane;i<D;i+=64u){ float xv=uintBitsToFloat(src.v[x+i]); ss+=xv*xv; }
+  sh[lane]=ss;
+  for(uint s=32u;s>0u;s>>=1u){ barrier(); if(lane<s) sh[lane]+=sh[lane+s]; }
+  barrier();
+  float inv=1.0/sqrt(sh[0]/float(D)+EPS);
+  for(uint i=lane;i<D;i+=64u){
+    float xv=uintBitsToFloat(src.v[x+i]);
+    float wv=uintBitsToFloat(src.v[w+i]);
+    src.v[y+i]=floatBitsToUint(xv*inv*wv);
+  }
+}
+
+// op 2: bias add + NeoX rotary on q,k + write k,v into the KV cache.
+// a=qkv (in place), b=bias, c=kc_base, d=vc_base, e=pos, f=cs, g=sn.
+void bias_rope(uint qkv, uint bias, uint kc, uint vc, uint pos, uint cs, uint sn){
+  uint lane=gl_LocalInvocationID.x;
+  for(uint i=lane;i<QKV;i+=64u){
+    src.v[qkv+i]=floatBitsToUint(uintBitsToFloat(src.v[qkv+i])+uintBitsToFloat(src.v[bias+i]));
+  }
+  barrier();
+  uint total_pairs=NH*HALF+NKV*HALF;
+  for(uint idx=lane;idx<total_pairs;idx+=64u){
+    uint base,head,ii;
+    if(idx<NH*HALF){ base=qkv; head=idx/HALF; ii=idx%HALF; }
+    else { uint j=idx-NH*HALF; base=qkv+D; head=j/HALF; ii=j%HALF; }
+    float c=uintBitsToFloat(src.v[cs+pos*HALF+ii]);
+    float s=uintBitsToFloat(src.v[sn+pos*HALF+ii]);
+    uint ui=base+head*HD+ii;
+    uint wi=base+head*HD+ii+HALF;
+    float u=uintBitsToFloat(src.v[ui]);
+    float w=uintBitsToFloat(src.v[wi]);
+    src.v[ui]=floatBitsToUint(u*c-w*s);
+    src.v[wi]=floatBitsToUint(u*s+w*c);
+  }
+  barrier();
+  for(uint idx=lane;idx<NKV*HD;idx+=64u){
+    uint head=idx/HD, dd=idx%HD;
+    src.v[kc+head*CTX*HD+pos*HD+dd] = src.v[qkv+D+idx];           // k (roped)
+    src.v[vc+head*CTX*HD+pos*HD+dd] = src.v[qkv+D+NKV*HD+idx];    // v
+  }
+}
+
+// op 3: grouped-query attention. one workgroup per head (dispatch N=NH).
+// a=q, b=kc_base, c=vc_base, d=z, e=pos, f=ss (score slot).
+void attention(uint q, uint kc, uint vc, uint z, uint pos, uint ss){
+  uint lane=gl_LocalInvocationID.x, head=gl_WorkGroupID.x;
+  uint kvh=head/(NH/NKV);
+  float scale=1.0/sqrt(float(HD));
+  uint sso=ss+head*CTX;
+  for(uint t=lane;t<=pos;t+=64u){
+    float dot=0.0;
+    for(uint dd=0u;dd<HD;dd++){
+      dot+=uintBitsToFloat(src.v[q+head*HD+dd])*uintBitsToFloat(src.v[kc+kvh*CTX*HD+t*HD+dd]);
     }
-    sums[lane]=total;
-    for(uint s=32;s>0;s>>=1){
-        barrier();
-        if(lane<s) sums[lane]+=sums[lane+s];
-    }
-    if(lane==0) src.v[p.y+row]=floatBitsToUint(sums[0]);
+    src.v[sso+t]=floatBitsToUint(dot*scale);
+  }
+  barrier();
+  memoryBarrierBuffer();
+  if(lane==0u){
+    float mx=-1e30;
+    for(uint t=0u;t<=pos;t++) mx=max(mx,uintBitsToFloat(src.v[sso+t]));
+    float sum=0.0;
+    for(uint t=0u;t<=pos;t++){ float e=exp(uintBitsToFloat(src.v[sso+t])-mx); src.v[sso+t]=floatBitsToUint(e); sum+=e; }
+    for(uint t=0u;t<=pos;t++) src.v[sso+t]=floatBitsToUint(uintBitsToFloat(src.v[sso+t])/sum);
+  }
+  barrier();
+  memoryBarrierBuffer();
+  for(uint dd=lane;dd<HD;dd+=64u){
+    float acc=0.0;
+    for(uint t=0u;t<=pos;t++) acc+=uintBitsToFloat(src.v[sso+t])*uintBitsToFloat(src.v[vc+kvh*CTX*HD+t*HD+dd]);
+    src.v[z+head*HD+dd]=floatBitsToUint(acc);
+  }
+}
+
+// op 4: silu(gate)*up. a=gate, b=up, c=act.
+void silu(uint gate, uint up, uint act){
+  uint lane=gl_LocalInvocationID.x, wg=gl_WorkGroupID.x;
+  uint i=wg*64u+lane;
+  if(i<H){
+    float g=uintBitsToFloat(src.v[gate+i]);
+    float u=uintBitsToFloat(src.v[up+i]);
+    src.v[act+i]=floatBitsToUint((g/(1.0+exp(-g)))*u);
+  }
+}
+
+// op 5: residual add. a=x (in/out), b=t.
+void add(uint x, uint t){
+  uint lane=gl_LocalInvocationID.x, wg=gl_WorkGroupID.x;
+  uint i=wg*64u+lane;
+  if(i<D){
+    src.v[x+i]=floatBitsToUint(uintBitsToFloat(src.v[x+i])+uintBitsToFloat(src.v[t+i]));
+  }
+}
+
+void main(){
+  uint a=src.v[p.off], b=src.v[p.off+1u], c=src.v[p.off+2u], d=src.v[p.off+3u];
+  uint e=src.v[p.off+4u], f=src.v[p.off+5u], g=src.v[p.off+6u];
+  if(p.op==0u) matvec_q4(a,b,c,d);
+  else if(p.op==1u) rmsnorm(a,b,c);
+  else if(p.op==2u) bias_rope(a,b,c,d,e,f,g);
+  else if(p.op==3u) attention(a,b,c,d,e,f);
+  else if(p.op==4u) silu(a,b,c);
+  else add(a,b);
 }

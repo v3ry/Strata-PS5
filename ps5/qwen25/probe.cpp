@@ -21,27 +21,81 @@ static double g_copy=0, g_run=0, g_upload=0;
 static unsigned g_dispatches=0, g_flushes=0, g_uploads=0;
 static auto tick=[]{return std::chrono::steady_clock::now();};
 // Resident weight pool: Qwen2.5-3B Q4 needs ~482M words (scales+weights); 512M words
-// (~2 GiB) leaves headroom. The scratch region (activations) lives right after the
-// weights. Each batched projection gets its own input+output slot so multiple
-// dispatches can be recorded into one command buffer before a single flush.
+// (~2 GiB) leaves headroom. Activations live in fixed slots right after the weights,
+// and the KV cache (persistent across tokens) sits after the scratch region. The whole
+// forward pass (norm, Q4 matvec, bias+rope, attention, silu, residual) runs as a chain
+// of GPU dispatches separated by pipeline barriers, flushed once per token.
 constexpr unsigned WEIGHTS_WORDS = 512u<<20;
-constexpr unsigned SCRATCH_WORDS = 512u<<10;  // 512K words = 2 MiB
-constexpr unsigned SCRATCH = WEIGHTS_WORDS;   // scratch offset, in words
-struct Pending {
-  unsigned scales, weights, input, output, n;
-  float *y; size_t i;
-};
-struct GpuPool {
-  Arena arena{WEIGHTS_WORDS + SCRATCH_WORDS};
+constexpr unsigned SCRATCH_WORDS = 512u<<10;   // 512K words = 2 MiB
+constexpr unsigned SCRATCH = WEIGHTS_WORDS;    // scratch offset, in words
+// Fixed activation offsets (words) inside the scratch region.
+constexpr unsigned SX = SCRATCH;               // x      (2048)
+constexpr unsigned SY = SCRATCH + 2048;        // y      (2048)
+constexpr unsigned SQ = SCRATCH + 4096;        // qkv    (2560)
+constexpr unsigned SZ = SCRATCH + 6656;        // z      (2048)
+constexpr unsigned ST = SCRATCH + 8704;        // t      (2048)
+constexpr unsigned SG = SCRATCH + 10752;       // gate   (11008)
+constexpr unsigned SU = SCRATCH + 21760;       // up     (11008)
+constexpr unsigned SA = SCRATCH + 32768;       // act    (11008)
+constexpr unsigned SL = SCRATCH + 43776;       // logits (151936)
+constexpr unsigned SS = SCRATCH + 195712;      // attention scores (16*640)
+constexpr unsigned PARAM_BASE = SCRATCH + 205952; // per-dispatch param slots (443*8 words)
+// KV cache (persistent), placed in the weight pool after the uploaded weights
+// (~482M words) but before WEIGHTS_WORDS, keeping the total buffer ~2.15 GB.
+constexpr unsigned KV_WORDS = 2u*36u*2u*640u*128u;
+constexpr unsigned KC = 500u<<20;                    // 500M words (after ~482M of weights)
+constexpr unsigned VC = KC + 36u*2u*640u*128u;       // +5,898,240
+constexpr unsigned TOTAL_WORDS = WEIGHTS_WORDS + SCRATCH_WORDS;
+
+struct Push { unsigned op, off; };
+
+struct GpuRunner {
+  Arena arena{TOTAL_WORDS};
   std::unordered_map<const void*, unsigned> off;  // weights ptr -> scales offset (words)
   unsigned next=0;
-  std::vector<Pending> pending;
-  unsigned slot_next=SCRATCH;
-  void begin(){ pending.clear(); slot_next=SCRATCH; }
+  unsigned ndispatch=0;
+  unsigned param_next=PARAM_BASE;
+
+  void begin(){ ndispatch=0; param_next=PARAM_BASE; arena.begin(shader); }
+  void flush(){
+    auto t1=tick();
+    arena.flush();
+    g_run += std::chrono::duration<double,std::milli>(tick()-t1).count();
+    ++g_flushes;
+    g_dispatches += ndispatch;
+  }
+  void d(unsigned op, unsigned a, unsigned b, unsigned c, unsigned d_, unsigned e_, unsigned f_, unsigned g_, unsigned N){
+    unsigned params[7] = {a,b,c,d_,e_,f_,g_};
+    memcpy(arena.data + param_next, params, 7*4);
+    Push pc{op, param_next};
+    param_next += 8;
+    arena.dispatch(pc, N);
+    ++ndispatch;
+  }
+
+  // Upload n floats into the weight pool, return the word offset.
+  unsigned upload(const float *p, unsigned n){
+    unsigned o=next;
+    memcpy(arena.data+o, p, n*4);
+    next += n;
+    if(next>KC) throw std::runtime_error("pool overflow");
+    return o;
+  }
+  void upload_to(unsigned o, const float *p, unsigned n){
+    auto t1=tick();
+    memcpy(arena.data+o, p, n*4);
+    g_copy += std::chrono::duration<double,std::milli>(tick()-t1).count();
+  }
+  void read_from(unsigned o, float *dst, unsigned n){
+    auto t1=tick();
+    memcpy(dst, arena.data+o, n*4);
+    g_copy += std::chrono::duration<double,std::milli>(tick()-t1).count();
+  }
+
   template<class Matrix>
-  void operator()(const Matrix &m,const float *x,float *y,size_t rows,size_t cols) {
+  void matvec(const Matrix &m, unsigned x, unsigned y, size_t rows, size_t cols) {
     if(cols!=2048 && cols!=11008) throw std::runtime_error("unexpected Q4 width");
-    const unsigned limit=cols==2048?16384:2048;
+    const unsigned limit = cols==2048 ? 16384 : 2048;
     for(size_t i=0;i<rows;i+=limit){
       unsigned n=std::min<size_t>(rows-i,limit), b=n*cols/32;
       const void *wptr = m.q.data() + i*cols/2;   // this slice's packed weights
@@ -53,39 +107,21 @@ struct GpuPool {
         memcpy(arena.data+s,    m.f.data()+i*cols/32, b*4);   // scales
         memcpy(arena.data+s+b,  wptr,                 b*16);  // packed weights
         next=s+5*b;
-        if(next>SCRATCH) throw std::runtime_error("weight pool overflow");
+        if(next>KC) throw std::runtime_error("weight pool overflow");
         off.emplace(wptr,s);
         g_upload += std::chrono::duration<double,std::milli>(tick()-u1).count();
         ++g_uploads;
       } else s=it->second;
-      unsigned in=slot_next, out=slot_next+cols;
-      slot_next=out+n;
-      if(slot_next>WEIGHTS_WORDS+SCRATCH_WORDS) throw std::runtime_error("scratch overflow");
-      auto t1=tick();
-      memcpy(arena.data+in, x, cols*4);
-      g_copy += std::chrono::duration<double,std::milli>(tick()-t1).count();
-      pending.push_back({s, s+b, in, out, n, y, i});
+      d(0, s, s+b, x, y+(unsigned)i, 0,0,0, n);
     }
     ++calls;
   }
-  void flush(){
-    auto t1=tick();
-    arena.begin(shader);
-    for(auto &p: pending){
-      struct Push {unsigned scales,weights,input,output;} pc{p.scales, p.weights, p.input, p.output};
-      arena.dispatch(pc, p.n);
-    }
-    arena.flush();
-    auto t2=tick();
-    g_run += std::chrono::duration<double,std::milli>(t2-t1).count();
-    ++g_flushes;
-    for(auto &p: pending){
-      auto t3=tick();
-      memcpy(p.y+p.i, arena.data+p.output, p.n*4);
-      g_copy += std::chrono::duration<double,std::milli>(tick()-t3).count();
-    }
-    g_dispatches += (unsigned)pending.size();
-  }
+
+  void rmsnorm(unsigned x, unsigned w, unsigned y){ d(1,x,w,y,0,0,0,0,1); }
+  void bias_rope(unsigned qkv, unsigned bias, unsigned kc, unsigned vc, unsigned pos, unsigned cs, unsigned sn){ d(2,qkv,bias,kc,vc,pos,cs,sn,1); }
+  void attention(unsigned q, unsigned kc, unsigned vc, unsigned z, unsigned pos, unsigned ss){ d(3,q,kc,vc,z,pos,ss,0,16); }
+  void silu(unsigned gate, unsigned up, unsigned act){ d(4,gate,up,act,0,0,0,0,172); }
+  void add(unsigned x, unsigned t){ d(5,x,t,0,0,0,0,0,32); }
 };
 #include "../cpu/decode.cpp"
 static double now_ms(){
@@ -138,7 +174,7 @@ int main(){
  logfile=fopen("/data/strata/gpu.log","w"); if(!logfile)return 1;
  setbuf(logfile,nullptr);fprintf(logfile,"Strata GPU test 0.2.3 G4 start\n");
  const char* args[]={"probe","/data/strata/qwen3b.strata","/app0/q.spv"};
- try{int rc=bench(3,args);fprintf(logfile,"status %d\n",rc);return rc;}
- catch(const std::exception& e){fprintf(logfile,"error %s\n",e.what());return 2;}
+ try{int rc=bench(3,args);fprintf(logfile,"status %d\\n",rc);return rc;}
+ catch(const std::exception& e){fprintf(logfile,"error %s\\n",e.what());return 2;}
 }
 #endif

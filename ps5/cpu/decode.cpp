@@ -35,6 +35,9 @@ constexpr uint32_t SECTION_WEIGHTS = 1;
 struct Layer {
   std::vector<float> in_norm, post_norm, bias;
   fast::Matrix qkv, o, gate, up, down;
+#ifdef STRATA_GPU_Q4
+  unsigned in_norm_off=0, post_norm_off=0, bias_off=0;
+#endif
 };
 
 // Weight layout written by ps5/dense/pack.py (per layer, row-major [out][in]):
@@ -150,6 +153,16 @@ public:
     matrix(embed_,EMBED); floats(final_norm_,D);layers_.resize(NL);
     for(auto &l:layers_){floats(l.in_norm,D);floats(l.post_norm,D);matrix(l.qkv,D*D);matrix(l.qkv,NKV*HD*D);matrix(l.qkv,NKV*HD*D);floats(l.bias,QKV);matrix(l.o,D*D);matrix(l.gate,H*D);matrix(l.up,H*D);matrix(l.down,D*H);}
     std::fclose(fp);
+#ifdef STRATA_GPU_Q4
+    for(auto &l:layers_){
+      l.in_norm_off   = matvec.upload(l.in_norm.data(), D);
+      l.post_norm_off = matvec.upload(l.post_norm.data(), D);
+      l.bias_off      = matvec.upload(l.bias.data(), QKV);
+    }
+    final_norm_off = matvec.upload(final_norm_.data(), D);
+    cs_off = matvec.upload(&rope_.cs[0][0], CTX*HALF);
+    sn_off = matvec.upload(&rope_.sn[0][0], CTX*HALF);
+#endif
 #else
     embed_.pack(w, EMBED);
     const float *p = w + EMBED + D;
@@ -160,13 +173,33 @@ public:
 
   // Processes token `id` at absolute position `pos`, updating the KV cache.
   void step(uint32_t id, size_t pos) {
+#ifdef STRATA_GPU_Q4
+    for (size_t i=0;i<D;++i) x_[i]=embed_.get(size_t(id)*D+i);
+    matvec.upload_to(SX, x_.data(), D);
+    matvec.begin();
+    for (size_t l = 0; l < NL; l++) {
+      const Layer &L = layers_[l];
+      const unsigned kc_base = KC + (unsigned)l*NKV*CTX*HD;
+      const unsigned vc_base = VC + (unsigned)l*NKV*CTX*HD;
+      matvec.rmsnorm(SX, L.in_norm_off, SY);
+      matvec.matvec(L.qkv, SY, SQ, QKV, D);
+      matvec.bias_rope(SQ, L.bias_off, kc_base, vc_base, (unsigned)pos, cs_off, sn_off);
+      matvec.attention(SQ, kc_base, vc_base, SZ, (unsigned)pos, SS);
+      matvec.matvec(L.o, SZ, ST, D, D);
+      matvec.add(SX, ST);
+      matvec.rmsnorm(SX, L.post_norm_off, SY);
+      matvec.matvec(L.gate, SY, SG, H, D);
+      matvec.matvec(L.up, SY, SU, H, D);
+      matvec.silu(SG, SU, SA);
+      matvec.matvec(L.down, SA, ST, D, H);
+      matvec.add(SX, ST);
+    }
+#else
     for (size_t i=0;i<D;++i) x_[i]=embed_.get(size_t(id)*D+i);
     for (size_t l = 0; l < NL; l++) {
       const Layer &L = layers_[l];
       rmsnorm(x_.data(), L.in_norm.data(), y_.data());
-      matvec.begin();
       matvec(L.qkv, y_.data(), qkv_.data(), QKV, D);
-      matvec.flush();
 #ifdef STRATA_QWEN
       for(size_t i=0;i<QKV;++i) qkv_[i]+=L.bias[i];
 #endif
@@ -178,33 +211,34 @@ public:
         std::memcpy(slot(vc_,l,pos,h), v+h*HD, HD*sizeof(float));
       }
       attend(l, pos, q);
-      matvec.begin();
       matvec(L.o, z_.data(), t_.data(), D, D);
-      matvec.flush();
       for (size_t i = 0; i < D; i++)
         x_[i] += t_[i];
       rmsnorm(x_.data(), L.post_norm.data(), y_.data());
-      matvec.begin();
       matvec(L.gate, y_.data(), g_.data(), H, D);
       matvec(L.up, y_.data(), u_.data(), H, D);
-      matvec.flush();
       for (size_t i = 0; i < H; i++)
         act_[i] = g_[i] / (1.f + std::exp(-g_[i])) * u_[i];
-      matvec.begin();
       matvec(L.down, act_.data(), t_.data(), D, H);
-      matvec.flush();
       for (size_t i = 0; i < D; i++)
         x_[i] += t_[i];
     }
+#endif
   }
 
   // Full-vocabulary logits for the most recent position (tied embeddings).
   const std::vector<float> &logits() {
-    rmsnorm(x_.data(), final_norm_.data(), y_.data());
-    matvec.begin();
-    matvec(embed_, y_.data(), logits_.data(), V, D);
+#ifdef STRATA_GPU_Q4
+    matvec.rmsnorm(SX, final_norm_off, SY);
+    matvec.matvec(embed_, SY, SL, V, D);
     matvec.flush();
+    matvec.read_from(SL, logits_.data(), V);
     return logits_;
+#else
+    rmsnorm(x_.data(), final_norm_.data(), y_.data());
+    matvec(embed_, y_.data(), logits_.data(), V, D);
+    return logits_;
+#endif
   }
 
 private:
@@ -247,7 +281,7 @@ private:
   }
 
 #ifdef STRATA_GPU_Q4
-  GpuPool matvec;
+  GpuRunner matvec;
 #else
   fast::Pool matvec;
 #endif
@@ -257,6 +291,9 @@ private:
   RopeTable rope_;
   std::vector<float> x_, y_, qkv_, z_, t_, g_, u_, act_, logits_, scores_;
   std::vector<float> kc_, vc_;
+#ifdef STRATA_GPU_Q4
+  unsigned final_norm_off=0, cs_off=0, sn_off=0;
+#endif
 };
 
 [[maybe_unused]] uint32_t parse_u32(const char *s, size_t limit) {
