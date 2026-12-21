@@ -131,5 +131,9 @@ public:
         lock.lock(); done.wait(lock,[&]{return !left;});
 #endif
     }
+    // Batch API no-ops: the CPU pool computes synchronously, so begin/flush
+    // exist only to keep the shared decode.cpp source compiling for both backends.
+    void begin() {}
+    void flush() {}
 };
 }

@@ -18,18 +18,26 @@
 static const char *shader;
 static unsigned calls;
 static double g_copy=0, g_run=0, g_upload=0;
-static unsigned g_dispatches=0, g_uploads=0;
+static unsigned g_dispatches=0, g_flushes=0, g_uploads=0;
 static auto tick=[]{return std::chrono::steady_clock::now();};
 // Resident weight pool: Qwen2.5-3B Q4 needs ~482M words (scales+weights); 512M words
-// (~2 GiB) leaves headroom. The scratch region (input/output activations) lives
-// right after the weights and is reused every projection.
+// (~2 GiB) leaves headroom. The scratch region (activations) lives right after the
+// weights. Each batched projection gets its own input+output slot so multiple
+// dispatches can be recorded into one command buffer before a single flush.
 constexpr unsigned WEIGHTS_WORDS = 512u<<20;
-constexpr unsigned SCRATCH_WORDS = 1u<<16;   // 64K words = 256 KiB
-constexpr unsigned SCRATCH = WEIGHTS_WORDS;  // scratch offset, in words
+constexpr unsigned SCRATCH_WORDS = 512u<<10;  // 512K words = 2 MiB
+constexpr unsigned SCRATCH = WEIGHTS_WORDS;   // scratch offset, in words
+struct Pending {
+  unsigned scales, weights, input, output, n;
+  float *y; size_t i;
+};
 struct GpuPool {
   Arena arena{WEIGHTS_WORDS + SCRATCH_WORDS};
   std::unordered_map<const void*, unsigned> off;  // weights ptr -> scales offset (words)
   unsigned next=0;
+  std::vector<Pending> pending;
+  unsigned slot_next=SCRATCH;
+  void begin(){ pending.clear(); slot_next=SCRATCH; }
   template<class Matrix>
   void operator()(const Matrix &m,const float *x,float *y,size_t rows,size_t cols) {
     if(cols!=2048 && cols!=11008) throw std::runtime_error("unexpected Q4 width");
@@ -50,20 +58,33 @@ struct GpuPool {
         g_upload += std::chrono::duration<double,std::milli>(tick()-u1).count();
         ++g_uploads;
       } else s=it->second;
-      struct Push {unsigned scales,weights,input,output;} pc{s,s+b,SCRATCH,SCRATCH+unsigned(cols)};
+      unsigned in=slot_next, out=slot_next+cols;
+      slot_next=out+n;
+      if(slot_next>WEIGHTS_WORDS+SCRATCH_WORDS) throw std::runtime_error("scratch overflow");
       auto t1=tick();
-      memcpy(arena.data+SCRATCH, x, cols*4);
-      auto t2=tick();
-      arena.run(shader,pc,n);
-      auto t3=tick();
-      memcpy(y+i, arena.data+SCRATCH+cols, n*4);
-      auto t4=tick();
-      g_copy += std::chrono::duration<double,std::milli>(t2-t1).count()
-              + std::chrono::duration<double,std::milli>(t4-t3).count();
-      g_run  += std::chrono::duration<double,std::milli>(t3-t2).count();
-      ++g_dispatches;
+      memcpy(arena.data+in, x, cols*4);
+      g_copy += std::chrono::duration<double,std::milli>(tick()-t1).count();
+      pending.push_back({s, s+b, in, out, n, y, i});
     }
     ++calls;
+  }
+  void flush(){
+    auto t1=tick();
+    arena.begin(shader);
+    for(auto &p: pending){
+      struct Push {unsigned scales,weights,input,output;} pc{p.scales, p.weights, p.input, p.output};
+      arena.dispatch(pc, p.n);
+    }
+    arena.flush();
+    auto t2=tick();
+    g_run += std::chrono::duration<double,std::milli>(t2-t1).count();
+    ++g_flushes;
+    for(auto &p: pending){
+      auto t3=tick();
+      memcpy(p.y+p.i, arena.data+p.output, p.n*4);
+      g_copy += std::chrono::duration<double,std::milli>(tick()-t3).count();
+    }
+    g_dispatches += (unsigned)pending.size();
   }
 };
 #include "../cpu/decode.cpp"
@@ -80,7 +101,7 @@ static int bench(int argc,const char **argv){
   fprintf(logfile,"G4 load %.0f ms\n",load_ms); fflush(logfile);
   // 2) Chauffe + parite G3 (543 projections). Upload resident des poids ici.
   std::vector<uint32_t> ref{3504,8,358}, got;
-  calls=0; g_copy=g_run=g_upload=0; g_dispatches=g_uploads=0;
+  calls=0; g_copy=g_run=g_upload=0; g_dispatches=g_flushes=g_uploads=0;
   double tw=now_ms();
   engine.generate(std::vector<uint32_t>{9707},3,[&](size_t id,float logit){
     if(got.empty()) fprintf(logfile,"G4 warmup token0 %.0f ms (projections=%u)\n",now_ms()-tw,calls);
@@ -92,15 +113,15 @@ static int bench(int argc,const char **argv){
   fprintf(logfile,"G4 weights upload %.0f ms (%u matrices)\n",g_upload,g_uploads); fflush(logfile);
   // 3) Decodage : 32 tokens + profil copy / gpu+sync / autre (poids deja residents).
   const unsigned N=32; unsigned emitted=0;
-  calls=0; g_copy=g_run=g_upload=0; g_dispatches=g_uploads=0;
+  calls=0; g_copy=g_run=g_upload=0; g_dispatches=g_flushes=g_uploads=0;
   double td=now_ms();
   engine.generate(std::vector<uint32_t>{9707},N,[&](size_t,float){++emitted;return true;},true);
   double decode_ms=now_ms()-td;
   double tok_s = decode_ms>0 ? emitted*1000.0/decode_ms : 0.0;
   fprintf(logfile,"G4 load %.0f ms | warmup+parity %.0f ms | decode %u tok in %.0f ms = %.2f tok/s (projections=%u)\n",
           load_ms, parity_ms, emitted, decode_ms, tok_s, calls); fflush(logfile);
-  fprintf(logfile,"G4 profile: upload %.0f ms | copy %.0f ms | gpu+sync %.0f ms | other %.0f ms | dispatches=%u\n",
-          g_upload, g_copy, g_run, decode_ms-g_copy-g_run, g_dispatches); fflush(logfile);
+  fprintf(logfile,"G4 profile: upload %.0f ms | copy %.0f ms | gpu+sync %.0f ms | other %.0f ms | dispatches=%u flushes=%u\n",
+          g_upload, g_copy, g_run, decode_ms-g_copy-g_run, g_dispatches, g_flushes); fflush(logfile);
   return parity?0:1;
 }
 #ifndef STRATA_NATIVE_GPU

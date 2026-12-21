@@ -164,7 +164,9 @@ public:
     for (size_t l = 0; l < NL; l++) {
       const Layer &L = layers_[l];
       rmsnorm(x_.data(), L.in_norm.data(), y_.data());
+      matvec.begin();
       matvec(L.qkv, y_.data(), qkv_.data(), QKV, D);
+      matvec.flush();
 #ifdef STRATA_QWEN
       for(size_t i=0;i<QKV;++i) qkv_[i]+=L.bias[i];
 #endif
@@ -176,15 +178,21 @@ public:
         std::memcpy(slot(vc_,l,pos,h), v+h*HD, HD*sizeof(float));
       }
       attend(l, pos, q);
+      matvec.begin();
       matvec(L.o, z_.data(), t_.data(), D, D);
+      matvec.flush();
       for (size_t i = 0; i < D; i++)
         x_[i] += t_[i];
       rmsnorm(x_.data(), L.post_norm.data(), y_.data());
+      matvec.begin();
       matvec(L.gate, y_.data(), g_.data(), H, D);
       matvec(L.up, y_.data(), u_.data(), H, D);
+      matvec.flush();
       for (size_t i = 0; i < H; i++)
         act_[i] = g_[i] / (1.f + std::exp(-g_[i])) * u_[i];
+      matvec.begin();
       matvec(L.down, act_.data(), t_.data(), D, H);
+      matvec.flush();
       for (size_t i = 0; i < D; i++)
         x_[i] += t_[i];
     }
@@ -193,7 +201,9 @@ public:
   // Full-vocabulary logits for the most recent position (tied embeddings).
   const std::vector<float> &logits() {
     rmsnorm(x_.data(), final_norm_.data(), y_.data());
+    matvec.begin();
     matvec(embed_, y_.data(), logits_.data(), V, D);
+    matvec.flush();
     return logits_;
   }
 

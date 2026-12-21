@@ -38,15 +38,24 @@ public:
  VkDescriptorBufferInfo info{buf,0,VK_WHOLE_SIZE}; VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,nullptr,set,0,0,1,type,nullptr,&info}; V(UpdateDescriptorSets)(d,1,&write,0,nullptr);
  VkPushConstantRange range{VK_SHADER_STAGE_COMPUTE_BIT,0,16}; VkPipelineLayoutCreateInfo li{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,nullptr,0,1,&sl,1,&range}; CHECK(CreatePipelineLayout,d,&li,nullptr,&layout);
  }
- template<class T> void run(const char *spv,const T &pc,unsigned N){
- static_assert(sizeof(T)==16);
- if(!pipeline){
- std::ifstream file(spv,std::ios::binary|std::ios::ate); auto len=(long)file.tellg(); if(len<=0 || len%4) throw std::runtime_error("shader size"); std::vector<uint32_t> code(len/4); file.seekg(0); if(!file.read((char*)code.data(),len)) throw std::runtime_error("shader read");
- VkShaderModule mod; VkShaderModuleCreateInfo sm{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,nullptr,0,code.size()*4,code.data()}; CHECK(CreateShaderModule,d,&sm,nullptr,&mod);
- VkPipelineShaderStageCreateInfo stage{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,nullptr,0,VK_SHADER_STAGE_COMPUTE_BIT,mod,"main"}; VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,nullptr,0,stage,layout}; CHECK(CreateComputePipelines,d,VK_NULL_HANDLE,1,&ci,nullptr,&pipeline);
+ void ensure_pipeline(const char *spv){
+  if(pipeline) return;
+  std::ifstream file(spv,std::ios::binary|std::ios::ate); auto len=(long)file.tellg(); if(len<=0 || len%4) throw std::runtime_error("shader size"); std::vector<uint32_t> code(len/4); file.seekg(0); if(!file.read((char*)code.data(),len)) throw std::runtime_error("shader read");
+  VkShaderModule mod; VkShaderModuleCreateInfo sm{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,nullptr,0,code.size()*4,code.data()}; CHECK(CreateShaderModule,d,&sm,nullptr,&mod);
+  VkPipelineShaderStageCreateInfo stage{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,nullptr,0,VK_SHADER_STAGE_COMPUTE_BIT,mod,"main"}; VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,nullptr,0,stage,layout}; CHECK(CreateComputePipelines,d,VK_NULL_HANDLE,1,&ci,nullptr,&pipeline);
  }
- VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO}; CHECK(BeginCommandBuffer,cmd,&begin); V(CmdBindPipeline)(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,pipeline); V(CmdBindDescriptorSets)(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,layout,0,1,&set,0,nullptr); V(CmdPushConstants)(cmd,layout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(T),&pc); V(CmdDispatch)(cmd,N,1,1);
- VkMemoryBarrier barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER,nullptr,VK_ACCESS_SHADER_WRITE_BIT,VK_ACCESS_HOST_READ_BIT}; V(CmdPipelineBarrier)(cmd,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_HOST_BIT,0,1,&barrier,0,nullptr,0,nullptr); CHECK(EndCommandBuffer,cmd);
- VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO}; submit.commandBufferCount=1; submit.pCommandBuffers=&cmd; CHECK(QueueSubmit,q,1,&submit,VK_NULL_HANDLE); CHECK(QueueWaitIdle,q);
+ // Batch API: one command buffer per flush, many dispatches between begin/flush.
+ void begin(const char *spv){
+  ensure_pipeline(spv);
+  VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO}; CHECK(BeginCommandBuffer,cmd,&begin);
+  V(CmdBindPipeline)(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,pipeline); V(CmdBindDescriptorSets)(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,layout,0,1,&set,0,nullptr);
+ }
+ template<class T> void dispatch(const T &pc,unsigned N){
+  static_assert(sizeof(T)==16);
+  V(CmdPushConstants)(cmd,layout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(T),&pc); V(CmdDispatch)(cmd,N,1,1);
+ }
+ void flush(){
+  VkMemoryBarrier barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER,nullptr,VK_ACCESS_SHADER_WRITE_BIT,VK_ACCESS_HOST_READ_BIT}; V(CmdPipelineBarrier)(cmd,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_HOST_BIT,0,1,&barrier,0,nullptr,0,nullptr); CHECK(EndCommandBuffer,cmd);
+  VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO}; submit.commandBufferCount=1; submit.pCommandBuffers=&cmd; CHECK(QueueSubmit,q,1,&submit,VK_NULL_HANDLE); CHECK(QueueWaitIdle,q);
  }
 };
