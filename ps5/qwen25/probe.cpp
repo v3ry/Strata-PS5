@@ -5,6 +5,7 @@
 #undef V
 #undef CHECK
 #include <algorithm>
+#include <chrono>
 #include <cstring>
 #include <stdexcept>
 #define STRATA_GPU_Q4
@@ -34,16 +35,39 @@ struct GpuPool {
   }
 };
 #include "../cpu/decode.cpp"
+static double now_ms(){
+  return std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
 static int bench(int argc,const char **argv){
   if(argc<3) return 2;
   shader=argv[2]; calls=0;
+  // 1) Chargement des poids + construction du moteur.
+  double t0=now_ms();
   StrataEngine engine(argv[1]);
-  unsigned tokens=0;
+  double load_ms=now_ms()-t0;
+  fprintf(logfile,"G4 load %.0f ms\n",load_ms); fflush(logfile);
+  // 2) Chauffe = premier token (compile shader + pipeline + premieres copies),
+  //    puis parite G3 : 3 tokens egaux a la reference CPU, 543 projections.
+  std::vector<uint32_t> ref{3504,8,358}, got;
+  calls=0;
+  double tw=now_ms();
   engine.generate(std::vector<uint32_t>{9707},3,[&](size_t id,float logit){
-    fprintf(logfile,"G3 token=%zu logit=%.7f projections=%u\n",id,logit,calls); fflush(logfile);
-    ++tokens; return true;
+    if(got.empty()) fprintf(logfile,"G4 warmup token0 %.0f ms (projections=%u)\n",now_ms()-tw,calls);
+    fprintf(logfile,"G4 parity token=%zu logit=%.7f projections=%u\n",id,logit,calls); fflush(logfile);
+    got.push_back(uint32_t(id)); return true;
   },true);
-  return tokens==3 && calls==543?0:1;
+  double parity_ms=now_ms()-tw;
+  bool parity = got==ref && calls==543;
+  // 3) Decodage synchronise : 32 tokens, debit en tokens/s.
+  const unsigned N=32; unsigned emitted=0;
+  calls=0;
+  double td=now_ms();
+  engine.generate(std::vector<uint32_t>{9707},N,[&](size_t,float){++emitted;return true;},true);
+  double decode_ms=now_ms()-td;
+  double tok_s = decode_ms>0 ? emitted*1000.0/decode_ms : 0.0;
+  fprintf(logfile,"G4 load %.0f ms | warmup+parity %.0f ms | decode %u tok in %.0f ms = %.2f tok/s (projections=%u)\n",
+          load_ms, parity_ms, emitted, decode_ms, tok_s, calls); fflush(logfile);
+  return parity?0:1;
 }
 #ifndef STRATA_NATIVE_GPU
 int main(int argc,const char **argv){logfile=stdout;return bench(argc,argv);}
@@ -57,7 +81,7 @@ extern "C" void catchReturnFromMain(int status) {
 }
 int main(){
  logfile=fopen("/data/strata/gpu.log","w"); if(!logfile)return 1;
- setbuf(logfile,nullptr);fprintf(logfile,"Strata GPU test 0.2.2 G3 start\n");
+ setbuf(logfile,nullptr);fprintf(logfile,"Strata GPU test 0.2.3 G4 start\n");
  const char* args[]={"probe","/data/strata/qwen3b.strata","/app0/q.spv"};
  try{int rc=bench(3,args);fprintf(logfile,"status %d\n",rc);return rc;}
  catch(const std::exception& e){fprintf(logfile,"error %s\n",e.what());return 2;}
