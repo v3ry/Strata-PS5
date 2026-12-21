@@ -16,6 +16,9 @@
 #endif
 static const char *shader;
 static unsigned calls;
+static double g_copy=0, g_run=0;
+static unsigned g_dispatches=0;
+static auto tick=[]{return std::chrono::steady_clock::now();};
 struct GpuPool {
   Arena arena{8u<<20};
   template<class Matrix>
@@ -25,11 +28,19 @@ struct GpuPool {
     for(size_t i=0;i<rows;i+=limit){
       unsigned n=std::min<size_t>(rows-i,limit), b=n*cols/32;
       struct Push {unsigned scales,weights,input,output;} pc{0,b,5*b,5*b+unsigned(cols)};
+      auto t1=tick();
       memcpy(arena.data,m.f.data()+i*cols/32,b*4);
       memcpy(arena.data+b,m.q.data()+i*cols/2,b*16);
       memcpy(arena.data+pc.input,x,cols*4);
+      auto t2=tick();
       arena.run(shader,pc,n);
+      auto t3=tick();
       memcpy(y+i,arena.data+pc.output,n*4);
+      auto t4=tick();
+      g_copy += std::chrono::duration<double,std::milli>(t2-t1).count()
+              + std::chrono::duration<double,std::milli>(t4-t3).count();
+      g_run  += std::chrono::duration<double,std::milli>(t3-t2).count();
+      ++g_dispatches;
     }
     ++calls;
   }
@@ -46,8 +57,7 @@ static int bench(int argc,const char **argv){
   StrataEngine engine(argv[1]);
   double load_ms=now_ms()-t0;
   fprintf(logfile,"G4 load %.0f ms\n",load_ms); fflush(logfile);
-  // 2) Chauffe = premier token (compile shader + pipeline + premieres copies),
-  //    puis parite G3 : 3 tokens egaux a la reference CPU, 543 projections.
+  // 2) Chauffe + parite G3 (543 projections).
   std::vector<uint32_t> ref{3504,8,358}, got;
   calls=0;
   double tw=now_ms();
@@ -58,15 +68,17 @@ static int bench(int argc,const char **argv){
   },true);
   double parity_ms=now_ms()-tw;
   bool parity = got==ref && calls==543;
-  // 3) Decodage synchronise : 32 tokens, debit en tokens/s.
+  // 3) Decodage : 32 tokens + profil copy / gpu+sync / autre.
   const unsigned N=32; unsigned emitted=0;
-  calls=0;
+  calls=0; g_copy=g_run=0; g_dispatches=0;
   double td=now_ms();
   engine.generate(std::vector<uint32_t>{9707},N,[&](size_t,float){++emitted;return true;},true);
   double decode_ms=now_ms()-td;
   double tok_s = decode_ms>0 ? emitted*1000.0/decode_ms : 0.0;
   fprintf(logfile,"G4 load %.0f ms | warmup+parity %.0f ms | decode %u tok in %.0f ms = %.2f tok/s (projections=%u)\n",
           load_ms, parity_ms, emitted, decode_ms, tok_s, calls); fflush(logfile);
+  fprintf(logfile,"G4 profile: copy %.0f ms | gpu+sync %.0f ms | other %.0f ms | dispatches=%u\n",
+          g_copy, g_run, decode_ms-g_copy-g_run, g_dispatches); fflush(logfile);
   return parity?0:1;
 }
 #ifndef STRATA_NATIVE_GPU
