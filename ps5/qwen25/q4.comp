@@ -5,13 +5,16 @@ layout(push_constant) uniform Args { uint scales; uint packedW; uint x; uint y; 
 shared float sums[64];
 void main(){
     uint lane=gl_LocalInvocationID.x, row=gl_WorkGroupID.x;
-    uint blockId=row*64+lane;
+    uint blocks=(p.packedW-p.scales)/gl_NumWorkGroups.x;
+    float total=0.0;
+    for(uint b=lane;b<blocks;b+=64){
+    uint blockId=row*blocks+b;
     float acc=0.0;
     for(uint i=0;i<4;i++){
         uint w=src.v[p.packedW+blockId*4+i];
         uvec4 bytes=uvec4(w) >> uvec4(0,8,16,24);
         vec4 lo=vec4(bytes & 15u)-8.0, hi=vec4((bytes>>4u)&15u)-8.0;
-        uint a=p.x+lane*32+i*4;
+        uint a=p.x+b*32+i*4;
         vec4 l,h;
         for(uint j=0;j<4;j++){
             l[j]=uintBitsToFloat(src.v[a+j]);
@@ -19,7 +22,9 @@ void main(){
         }
         acc+=dot(lo,l)+dot(hi,h);
     }
-    sums[lane]=acc*uintBitsToFloat(src.v[p.scales+blockId]);
+    total+=acc*uintBitsToFloat(src.v[p.scales+blockId]);
+    }
+    sums[lane]=total;
     for(uint s=32;s>0;s>>=1){
         barrier();
         if(lane<s) sums[lane]+=sums[lane+s];

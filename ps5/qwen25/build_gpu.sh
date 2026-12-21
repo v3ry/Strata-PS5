@@ -7,7 +7,7 @@ app="$out/STRT00003"
 mkdir -p "$app/sce_sys" "$app/sce_module"
 cc() { PS5_PAYLOAD_SDK="$sdk" sh "$vulkan/tooling/prospero-clang18" "$@"; }
 cc -std=c++20 -O2 -fno-exceptions -fno-rtti -c "$native/app_crt.cpp" -o "$out/crt.o"
-root=$vulkan; sdk_root=$sdk; work=$out; archive=${RADV_ARCHIVE:?}; module_sdk=0x02000009; companion_sdk=0x08050001; mkdir -p "$work/obj" "$work/stubs"; cp "$out/crt.o" "$work/obj/app_crt.o"; glslangValidator -V q4.comp -o "$app/q.spv"; cc -std=c++17 -fexceptions -fcxx-exceptions -frtti -O2 -I"$TMPDIR/vkdep/usr/include" -c probe.cpp -o "$work/obj/radv_smoke.o"
+root=$vulkan; sdk_root=$sdk; work=$out; archive=${RADV_ARCHIVE:?}; module_sdk=0x02000009; companion_sdk=0x08050001; mkdir -p "$work/obj" "$work/stubs"; cp "$out/crt.o" "$work/obj/app_crt.o"; glslangValidator -V q4.comp -o "$app/q.spv"; cc -std=c++17 -fexceptions -fcxx-exceptions -frtti -O2 -I"$TMPDIR/vkdep/usr/include" -DSTRATA_NATIVE_GPU -c probe.cpp -o "$work/obj/radv_smoke.o"
 # AGC comes from system modules; these host-link stubs only name the imports.
 stub() {
     local library=$1 source=$2

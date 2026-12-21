@@ -236,7 +236,11 @@ private:
     }
   }
 
+#ifdef STRATA_GPU_Q4
+  GpuPool matvec;
+#else
   fast::Pool matvec;
+#endif
   fast::Matrix embed_;
   std::vector<float> final_norm_;
   std::vector<Layer> layers_;
