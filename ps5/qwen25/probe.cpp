@@ -31,9 +31,16 @@ static int bench(int argc,const char** argv){
  fprintf(logfile,"dispatch+sync %.3f ms\n",std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-t).count()/20);
  return 0;
 }
+#include <unistd.h>
+extern "C" int sceSystemServiceLoadExec(const char *, const char *const *);
+extern "C" void catchReturnFromMain(int status) {
+ if(logfile) fclose(logfile);
+ sceSystemServiceLoadExec("exit", nullptr);
+ _exit(status);
+}
 int main(){
  logfile=fopen("/data/strata/gpu.log","w"); if(!logfile)return 1;
- setbuf(logfile,nullptr);fprintf(logfile,"Strata GPU test 0.2.2 start\n");
+ setbuf(logfile,nullptr);fprintf(logfile,"Strata GPU test 0.2.2 G2 start\n");
  const char* args[]={"probe","/data/strata/qwen3b.strata","/app0/q.spv"};
  try{int rc=bench(3,args);fprintf(logfile,"status %d\n",rc);return rc;}
  catch(const std::exception& e){fprintf(logfile,"error %s\n",e.what());return 2;}
