@@ -72,6 +72,23 @@ struct GpuRunner {
     arena.dispatch(pc, N);
     ++ndispatch;
   }
+  void barrier(){ arena.barrier(); }
+  unsigned upload_matrix(const void *wptr, const float *scales_ptr, unsigned b){
+    auto it = off.find(wptr);
+    if(it==off.end()){
+      auto u1=tick();
+      unsigned s=next;
+      memcpy(arena.data+s,    scales_ptr, b*4);
+      memcpy(arena.data+s+b,  wptr,       b*16);
+      next=s+5*b;
+      if(next>KC) throw std::runtime_error("weight pool overflow");
+      off.emplace(wptr,s);
+      g_upload += std::chrono::duration<double,std::milli>(tick()-u1).count();
+      ++g_uploads;
+      return s;
+    }
+    return it->second;
+  }
 
   // Upload n floats into the weight pool, return the word offset.
   unsigned upload(const float *p, unsigned n){
@@ -95,33 +112,31 @@ struct GpuRunner {
   template<class Matrix>
   void matvec(const Matrix &m, unsigned x, unsigned y, size_t rows, size_t cols) {
     if(cols!=2048 && cols!=11008) throw std::runtime_error("unexpected Q4 width");
-    const unsigned limit = cols==2048 ? 16384 : 2048;
+    const unsigned limit = cols==2048 ? 65535 : 2048;
     for(size_t i=0;i<rows;i+=limit){
       unsigned n=std::min<size_t>(rows-i,limit), b=n*cols/32;
-      const void *wptr = m.q.data() + i*cols/2;   // this slice's packed weights
-      unsigned s;
-      auto it=off.find(wptr);
-      if(it==off.end()){
-        auto u1=tick();
-        s=next;
-        memcpy(arena.data+s,    m.f.data()+i*cols/32, b*4);   // scales
-        memcpy(arena.data+s+b,  wptr,                 b*16);  // packed weights
-        next=s+5*b;
-        if(next>KC) throw std::runtime_error("weight pool overflow");
-        off.emplace(wptr,s);
-        g_upload += std::chrono::duration<double,std::milli>(tick()-u1).count();
-        ++g_uploads;
-      } else s=it->second;
+      unsigned s = upload_matrix(m.q.data()+i*cols/2, m.f.data()+i*cols/32, b);
       d(0, s, s+b, x, y+(unsigned)i, 0,0,0, n);
     }
+    barrier();
     ++calls;
   }
 
-  void rmsnorm(unsigned x, unsigned w, unsigned y){ d(1,x,w,y,0,0,0,0,1); }
-  void bias_rope(unsigned qkv, unsigned bias, unsigned kc, unsigned vc, unsigned pos, unsigned cs, unsigned sn){ d(2,qkv,bias,kc,vc,pos,cs,sn,1); }
-  void attention(unsigned q, unsigned kc, unsigned vc, unsigned z, unsigned pos, unsigned ss){ d(3,q,kc,vc,z,pos,ss,0,16); }
-  void silu(unsigned gate, unsigned up, unsigned act){ d(4,gate,up,act,0,0,0,0,172); }
-  void add(unsigned x, unsigned t){ d(5,x,t,0,0,0,0,0,32); }
+  template<class Matrix>
+  void gateup(const Matrix &gate, const Matrix &up, unsigned x, unsigned yg, unsigned yu, size_t rows, size_t cols){
+    const unsigned b = (unsigned)(rows*cols/32);
+    unsigned sg = upload_matrix(gate.q.data(), gate.f.data(), b);
+    unsigned su = upload_matrix(up.q.data(), up.f.data(), b);
+    d(6, sg, sg+b, su, su+b, x, yg, yu, 2*(unsigned)rows);
+    barrier();
+    calls += 2;
+  }
+
+  void rmsnorm(unsigned x, unsigned w, unsigned y){ d(1,x,w,y,0,0,0,0,1); barrier(); }
+  void bias_rope(unsigned qkv, unsigned bias, unsigned kc, unsigned vc, unsigned pos, unsigned cs, unsigned sn){ d(2,qkv,bias,kc,vc,pos,cs,sn,1); barrier(); }
+  void attention(unsigned q, unsigned kc, unsigned vc, unsigned z, unsigned pos, unsigned ss){ d(3,q,kc,vc,z,pos,ss,0,16); barrier(); }
+  void silu(unsigned gate, unsigned up, unsigned act){ d(4,gate,up,act,0,0,0,0,172); barrier(); }
+  void add(unsigned x, unsigned t){ d(5,x,t,0,0,0,0,0,32); barrier(); }
 };
 #include "../cpu/decode.cpp"
 static double now_ms(){

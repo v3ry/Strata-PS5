@@ -188,8 +188,7 @@ public:
       matvec.matvec(L.o, SZ, ST, D, D);
       matvec.add(SX, ST);
       matvec.rmsnorm(SX, L.post_norm_off, SY);
-      matvec.matvec(L.gate, SY, SG, H, D);
-      matvec.matvec(L.up, SY, SU, H, D);
+      matvec.gateup(L.gate, L.up, SY, SG, SU, H, D);
       matvec.silu(SG, SU, SA);
       matvec.matvec(L.down, SA, ST, D, H);
       matvec.add(SX, ST);

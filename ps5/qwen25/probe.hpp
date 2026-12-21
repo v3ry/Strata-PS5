@@ -53,6 +53,8 @@ public:
  template<class T> void dispatch(const T &pc,unsigned N){
   static_assert(sizeof(T)==8);
   V(CmdPushConstants)(cmd,layout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(T),&pc); V(CmdDispatch)(cmd,N,1,1);
+ }
+ void barrier(){
   VkMemoryBarrier b{VK_STRUCTURE_TYPE_MEMORY_BARRIER,nullptr,VK_ACCESS_SHADER_WRITE_BIT,VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT};
   V(CmdPipelineBarrier)(cmd,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,1,&b,0,nullptr,0,nullptr);
  }

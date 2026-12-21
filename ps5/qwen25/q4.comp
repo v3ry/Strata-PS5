@@ -19,9 +19,8 @@ layout(push_constant) uniform Args { uint op; uint off; } p;
 shared float sh[64];
 
 // op 0: Q4 matvec (GGUF Q4_0-style): one workgroup per output row.
-void matvec_q4(uint scales, uint wptr, uint x, uint y){
-  uint lane=gl_LocalInvocationID.x, row=gl_WorkGroupID.x;
-  uint blocks=(wptr-scales)/gl_NumWorkGroups.x;
+void matvec_row(uint row, uint scales, uint wptr, uint x, uint y, uint blocks){
+  uint lane=gl_LocalInvocationID.x;
   float total=0.0;
   for(uint bb=lane;bb<blocks;bb+=64u){
     uint blockId=row*blocks+bb;
@@ -40,6 +39,20 @@ void matvec_q4(uint scales, uint wptr, uint x, uint y){
   sh[lane]=total;
   for(uint s=32u;s>0u;s>>=1u){ barrier(); if(lane<s) sh[lane]+=sh[lane+s]; }
   if(lane==0u) src.v[y+row]=floatBitsToUint(sh[0]);
+}
+
+void matvec_q4(uint scales, uint wptr, uint x, uint y){
+  uint blocks=(wptr-scales)/gl_NumWorkGroups.x;
+  matvec_row(gl_WorkGroupID.x, scales, wptr, x, y, blocks);
+}
+
+// op 6: fused gate+up matvec (two independent Q4 matvecs in one dispatch).
+void matvec_gateup(uint sg, uint wg, uint su, uint wu, uint x, uint yg, uint yu){
+  uint wgid=gl_WorkGroupID.x;
+  uint nh=gl_NumWorkGroups.x/2u;
+  uint blocks=(wg-sg)/nh;
+  if(wgid<nh) matvec_row(wgid, sg, wg, x, yg, blocks);
+  else matvec_row(wgid-nh, su, wu, x, yu, blocks);
 }
 
 // op 1: rmsnorm. a=x, b=w, c=y.
@@ -148,5 +161,6 @@ void main(){
   else if(p.op==2u) bias_rope(a,b,c,d,e,f,g);
   else if(p.op==3u) attention(a,b,c,d,e,f);
   else if(p.op==4u) silu(a,b,c);
-  else add(a,b);
+  else if(p.op==5u) add(a,b);
+  else if(p.op==6u) matvec_gateup(a,b,c,d,e,f,g);
 }
