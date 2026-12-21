@@ -229,8 +229,12 @@ extern "C" void catchReturnFromMain(int status) {
 int main(){
  logfile=fopen("/data/strata/gpu.log","w"); if(!logfile)return 1;
  setbuf(logfile,nullptr);fprintf(logfile,"Strata GPU test 0.2.3 G4 start\n");
- {int drc=download_file("http://192.168.0.137:8000/test.txt","/data/strata/http-test.txt");
-  fprintf(logfile,"http test rc=%d\n",drc);}
+ if(access("/data/strata/qwen3b.strata",F_OK)!=0){
+  fprintf(logfile,"downloading qwen3b.strata...\n");
+  int drc=download_file("http://192.168.0.137:8001/qwen3b.strata","/data/strata/qwen3b.strata");
+  fprintf(logfile,"download rc=%d\n",drc);
+  if(drc!=0) return 3;
+ }
  const char* args[]={"probe","/data/strata/qwen3b.strata","/app0/q.spv"};
  try{int rc=bench(3,args);fprintf(logfile,"status %d\\n",rc);return rc;}
  catch(const std::exception& e){fprintf(logfile,"error %s\\n",e.what());return 2;}
